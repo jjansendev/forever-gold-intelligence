@@ -314,7 +314,7 @@ def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample, tmp_path)
     svc = S.Services(repo, clock=lambda: NOW[0])
     at = NOW[0] - 2 * HOUR
     old = {}
-    for n, t in enumerate((at - 48 * HOUR, at - 5 * HOUR, at)):        # (batch_id, auction_ref) is unique: a batch per time
+    for n, t in enumerate((at - 48 * HOUR, at - 30 * HOUR, at - 5 * HOUR, at)):        # (batch_id, auction_ref) is unique: a batch per time
         old[t] = {"batch_id": repo.conn.execute(
             "INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at, complete, scope, "
             "status, note) VALUES ('addon', ?, ?, ?, ?, 1, 'all', 'ok', 'test ages')", (f"ages-{n}", HORDE, t, t)).lastrowid,
@@ -324,6 +324,10 @@ def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample, tmp_path)
     _insert(repo, old[at - 48 * HOUR]["batch_id"], "addon", HORDE, "9100001", "bz:99999", 1, 500, at - 48 * HOUR)
     _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100001", "bz:99999", 1, 500, at)
     _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100001", "bz:100000", 1, 500, at)
+    # a second tie where the NEWER listing has the lower obs_id (the old pick: 0.0 h); the older one, first seen 30 h earlier, wins now
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100002", "t2-new", 1, 600, at)
+    _insert(repo, old[at - 30 * HOUR]["batch_id"], "addon", HORDE, "9100002", "t2-old", 1, 600, at - 30 * HOUR)
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100002", "t2-old", 1, 600, at)
     # many keys, to cross chunk boundaries: each with a listing seen twice
     for n in range(1000):
         k = f"91{n + 10:05d}"
@@ -335,12 +339,21 @@ def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample, tmp_path)
     ats["9999999"] = NOW[0]                                # nothing listed: None
     ats["9000001"] = None                                  # no time: None (the old contract)
     want = {k: (_legacy_age(repo, HORDE, k, t) if t is not None else None) for k, t in ats.items()}
-    assert want["9100001"] == 48.0                         # the old pick: lowest obs_id, not text order
+    tied = {r["item_key"] for r in repo.query(
+        "SELECT o.item_key FROM auction_observation o WHERE o.market_id=? AND o.unit_buyout IS NOT NULL "
+        "AND o.unit_buyout=(SELECT MIN(m.unit_buyout) FROM auction_observation m WHERE m.market_id=o.market_id "
+        "AND m.item_key=o.item_key AND m.observed_at=o.observed_at) GROUP BY o.item_key, o.observed_at HAVING COUNT(*)>1", (HORDE,))}
+    assert {"9100001", "9100002"} <= tied
+    # the two ties: old pick (63a53f3, lowest obs_id) vs the rule now (oldest listing wins)
+    assert (want["9100001"], want["9100002"]) == (48.0, 0.0)
+    expect = {**want, "9100001": 48.0, "9100002": 30.0}
     assert want["9999999"] is None and want["9000001"] is None and len(ats) > 1000
     assert sum(v is not None for v in want.values()) > 1000
     for chunk in (400, 7):
-        assert svc.cheapest_listing_ages_h(HORDE, ats, chunk=chunk) == want
-    assert all(svc.cheapest_listing_age_h(HORDE, k, t) == want[k] for k, t in list(ats.items())[:50])
+        got = svc.cheapest_listing_ages_h(HORDE, ats, chunk=chunk)
+        assert {k: v for k, v in got.items() if k not in tied} == {k: v for k, v in want.items() if k not in tied}
+        assert {k: got[k] for k in tied} == {k: expect[k] for k in tied}
+    assert all(svc.cheapest_listing_age_h(HORDE, k, t) == expect[k] for k, t in list(ats.items())[:50] + [("9100002", ats["9100002"])])
     assert svc.cheapest_listing_ages_h(HORDE, {}) == {}
     repo.close()
 

@@ -543,7 +543,7 @@ class ItemsMixin(ServicesPart):
     def cheapest_listing_ages_h(self, market_id: str, at_by_key: dict[str, int | None],
                                 chunk: int = 400) -> dict[str, float | None]:
         """cheapest_listing_age_h for many items at once: two statements per 400 items, not two per item (a whole-house
-        build such as vendor_flips must not ask the index once per item). Equal cheapest prices keep the original pick (lowest obs_id)."""
+        build such as vendor_flips must not ask the index once per item). Among equal cheapest prices the oldest listing wins (owner decision 2026-12-17)."""
         out: dict[str, float | None] = {k: None for k in at_by_key}
         items = [(k, at) for k, at in at_by_key.items() if at is not None]     # no time: None, as before
         for i in range(0, len(items), chunk):
@@ -552,8 +552,13 @@ class ItemsMixin(ServicesPart):
             flat = [x for kv in ch for x in (kv[0], int(kv[1]))]
             refs = self.repo.query(
                 "SELECT v.column1 k, v.column2 t, (SELECT o.auction_ref FROM auction_observation o WHERE o.market_id=? "
-                "AND o.item_key=v.column1 AND o.observed_at=v.column2 AND o.unit_buyout IS NOT NULL "
-                f"ORDER BY o.unit_buyout, o.obs_id LIMIT 1) ref FROM (VALUES {vals}) v", (market_id, *flat))
+                "AND o.item_key=v.column1 AND o.observed_at=v.column2 AND o.auction_ref IS NOT NULL AND o.auction_ref<>'' "
+                "AND o.unit_buyout=(SELECT MIN(m.unit_buyout) FROM auction_observation m WHERE m.market_id=? "
+                "AND m.item_key=v.column1 AND m.observed_at=v.column2) "
+                # oldest listing wins a price tie (earliest first sighting), then obs_id: owner decision 2026-12-17
+                "ORDER BY (SELECT MIN(f.observed_at) FROM auction_observation f WHERE f.market_id=? "
+                "AND f.item_key=o.item_key AND f.auction_ref=o.auction_ref), o.obs_id LIMIT 1) ref "
+                f"FROM (VALUES {vals}) v", (market_id, market_id, market_id, *flat))
             found = [(r["k"], r["t"], r["ref"]) for r in refs if r["ref"]]
             if not found:
                 continue
