@@ -4,7 +4,7 @@
 ## X-Credits: Data by Umbral Market - https://umbralmarket.com/forever
 ## Notes: Gold Intel companion: market prices, cross-house flips, deals, crafting profit and your cart from the Gold Intel app in tooltips, at the AH and in profession windows. Data by Umbral Market (umbralmarket.com/forever) when the app uses it; Auctionator's scans fill in. Buys, posts and cancels only on your press, one per press.
 ## Author: (you)
-## Version: 0.27.0
+## Version: 0.27.1
 ## SavedVariables: GoldIntelDB
 ## SavedVariablesPerCharacter: GoldIntelCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
