@@ -563,7 +563,7 @@ class ItemsMixin(ServicesPart):
                 "ON o.market_id=? AND o.item_key=w.k AND o.observed_at=w.t) "
                 "WHERE u=mn AND r IS NOT NULL AND r<>'') "
                 "SELECT w.k k, w.t t, (SELECT o.observed_at FROM auction_observation o WHERE o.market_id=? "
-                "AND o.item_key=w.k AND o.auction_ref IN (SELECT r FROM c WHERE c.k=w.k) "
+                "AND o.item_key=w.k AND (o.item_key, o.auction_ref) IN (SELECT k, r FROM c) "
                 "ORDER BY o.observed_at LIMIT 1) f FROM w",
                 (*flat, market_id, market_id))
             for r in rows:

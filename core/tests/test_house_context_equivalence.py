@@ -304,6 +304,7 @@ def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, 
                 or "SELECT MIN(observed_at) t FROM auction_observation" in q], per_item[:10]
     assert len(per_item) == 0, per_item[:10]
     stmts = [q for q in seen if "WITH w(k, t) AS (VALUES" in q]                # KI-29: at most one call, one statement per 400 keys
+    assert stmts or not calls, "the age statement was not recognised in the trace (SQL reworded?)"
     assert len(calls) <= 1 and len(stmts) <= -(-sum(calls) // 400), (calls, len(stmts))
 
 
@@ -311,7 +312,9 @@ def _age_lookups(path: str) -> tuple[list[int], list[str]]:
     """(keys per cheapest_listing_ages_h call, the age statements) of one whole-house build."""
     calls: list[int] = []
     _, seen = _per_item_queries(path, calls)
-    return calls, [q for q in seen if "WITH w(k, t) AS (VALUES" in q]
+    stmts = [q for q in seen if "WITH w(k, t) AS (VALUES" in q]
+    assert stmts or not calls, "the age statement was not recognised in the trace (SQL reworded?)"     # no vacuous pass
+    return calls, stmts
 
 
 def test_age_lookups_do_not_grow_with_the_number_of_items(sample):
@@ -436,7 +439,7 @@ def _main_ages(repo, market_id, at_by_key, chunk=400):
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_cheapest_listing_ages_equal_main_on_random_data(tmp_path, seed):
     """KI-28: the one-pass bulk read gives exactly what main's did: 1,100+ keys, ~20% variant keys, never-listed keys,
-    at=None, NULL and empty refs and buyouts, a second market, shuffled insert order (obs_id unrelated to age), many ties
+    at=None, NULL buyouts, empty refs at the lowest price (never a candidate), a second market, shuffled insert order (obs_id unrelated to age), many ties
     (up to 40-way), ties on the first sighting too, other snapshots than the latest, chunk sizes 400 and 7."""
     import random
     rnd = random.Random(seed)
@@ -462,14 +465,18 @@ def test_cheapest_listing_ages_equal_main_on_random_data(tmp_path, seed):
                     rows.append((bid[m, t], m, k, f"tie-{k}-{j}-{m[-5:]}", 1 if t == at else 9000, t))
             for j in range(rnd.randint(0, 5)):                      # other listings, some without a price or a ref
                 t = rnd.choice(times)
-                ref = rnd.choice([f"o-{k}-{j}-{m[-5:]}", f"o-{k}-{j}-{m[-5:]}", "", None])
+                ref = f"o-{k}-{j}-{m[-5:]}"
                 rows.append((bid[m, t], m, k, ref, rnd.choice([None, 1, 2, 500]), t))
+    for n, (m, t) in enumerate((m, t) for m in (HORDE, NEUTRAL) for t in times):
+        rows.append((bid[m, t], m, keys[n * 7], "", 1, t))        # an empty ref at the lowest price (1): one per batch (unique key)
     rnd.shuffle(rows)
     repo.conn.executemany(
-        "INSERT OR IGNORE INTO auction_observation (batch_id, source, market_id, item_key, item_id, auction_ref, quantity, "
+        "INSERT INTO auction_observation (batch_id, source, market_id, item_key, item_id, auction_ref, quantity, "
         "unit_buyout, listing_count, observed_at, confidence) VALUES (?, 'addon', ?, ?, ?, ?, 1, ?, 1, ?, 0.9)",
         [(b, m, k, int(k.split("|")[0]), ref, u, t) for b, m, k, ref, u, t in rows])
     repo.commit()
+    assert repo.one("SELECT COUNT(*) n FROM auction_observation")["n"] == len(rows)          # nothing was silently dropped
+    assert repo.one("SELECT COUNT(*) n FROM auction_observation WHERE auction_ref=''")["n"] == 2 * len(times)
     ats: dict[str, int | None] = {k: (None if rnd.random() < 0.05 else rnd.choice(times)) for k in keys}
     ats.update({f"never{n}|bz:{n}": times[-1] for n in range(20)})
     svc = S.Services(repo, clock=lambda: NOW[0])
