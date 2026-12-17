@@ -38,8 +38,13 @@ def _insert(repo, batch, source, market, key, ref, qty, unit, at):
 
 @pytest.fixture(scope="module")
 def sample(tmp_path_factory):
-    p = build(str(tmp_path_factory.mktemp("hc") / "sample.db"))
-    NOW[0] = now_ms()
+    # noon UTC, not the hour the test happens to run: the sample's prices vary by hour, and around 02:00-04:00 UTC
+    # one more flip qualified, whose two own reads broke the query limit below
+    NOW[0] = (now_ms() // DAY - 1) * DAY + 12 * HOUR
+    with pytest.MonkeyPatch.context() as mp:
+        for m in [m for n, m in list(sys.modules.items()) if n.startswith(("goldintel", "make_sample_db")) and hasattr(m, "now_ms")]:
+            mp.setattr(m, "now_ms", lambda: NOW[0])
+        p = build(str(tmp_path_factory.mktemp("hc") / "sample.db"))
     repo = SQLiteRepository(p)
     b = repo.one("SELECT batch_id, source, observed_at FROM ingest_batch WHERE market_id=? ORDER BY observed_at DESC "
                  "LIMIT 1", (HORDE,))
