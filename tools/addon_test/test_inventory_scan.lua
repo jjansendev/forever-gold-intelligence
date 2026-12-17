@@ -230,4 +230,38 @@ function T.scan_names_the_slot_it_could_not_read(ns)
   expect(said:find("bag 0 slot 2", 1, true), said)
 end
 
+-- Both reviews: bags and bank are stored as a pair, by the events and by /gi scan.
+function T.one_side_unreadable_keeps_both_old_records(ns)
+  local function bad() return { [1] = { itemID = { __secret = true }, stackCount = 1 } } end
+  local function linen() return { [1] = { itemID = 2589, stackCount = 20 } } end
+  for _, scan in ipairs({ false, true }) do
+    for _, case in ipairs({ { linen(), {}, bad(), linen() }, { {}, linen(), linen(), bad() } }) do
+      setup(ns)
+      fire("BANKFRAME_CLOSED")
+      MOCK.bags[0], MOCK.bags[-1] = case[1], case[2]
+      fire("BANKFRAME_OPENED"); advance(1)
+      expectEq(total(ns), 20)
+      MOCK.bags[0], MOCK.bags[-1] = case[3], case[4]
+      if scan then ns.scanInventory() else fire("BAG_UPDATE_DELAYED"); advance(1) end
+      expectEq(total(ns), 20, scan and "scan" or "event")
+    end
+  end
+end
+
+function T.a_hidden_slot_count_is_unknown_but_a_bag_the_client_lacks_is_skipped(ns)
+  setup(ns)
+  MOCK.bags[0] = { [1] = { itemID = 2589, stackCount = 5 } }
+  MOCK.bags[1] = { [1] = { itemID = 2589, stackCount = 7 } }
+  fire("BAG_UPDATE_DELAYED"); advance(1)
+  expectEq(total(ns), 12)
+  local old = C_Container.GetContainerNumSlots
+  C_Container.GetContainerNumSlots = function(b) if b == 1 then return { __secret = true } end; return old(b) end
+  fire("BAG_UPDATE_DELAYED"); advance(1)
+  expectEq(total(ns), 12, "hidden: the last record stays")
+  C_Container.GetContainerNumSlots = function(b) if b == 1 then error("no such bag") end; return old(b) end
+  fire("BAG_UPDATE_DELAYED"); advance(1)
+  C_Container.GetContainerNumSlots = old
+  expectEq(total(ns), 5, "rejected: the other bags are still recorded")
+end
+
 return T

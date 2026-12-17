@@ -469,7 +469,9 @@ local function readContainers(indexes)
   local counts, total = {}, 0
   for _, bag in ipairs(indexes) do
     local okN, slots = ns.safe(C_Container.GetContainerNumSlots, bag)
-    if okN and type(slots) == "number" and not ns.isSecret(slots) then
+    -- a hidden count is a failed read; an error or no number is a bag this client doesn't have: skipped
+    if okN and ns.isSecret(slots) then return counts, 0, "bag " .. bag end
+    if okN and type(slots) == "number" then
       total = total + math.max(0, slots)
       for slot = 1, slots do
         local okI, info = ns.safe(C_Container.GetContainerItemInfo, bag, slot)
@@ -533,18 +535,26 @@ local function store(c, where, counts, slots)
 end
 
 local bankOpen = false
-local function readBank()
-  local counts, slots = readContainers(bankIndexes())
-  return store(ns.char(), "bank", counts, slots)
-end
 
--- Bags and (when open) bank are read in one pass, so a stack moved between them is never counted twice.
+-- Bags and (when open) bank are read in one pass and stored as a pair, so a stack moved between them is never
+-- counted twice or lost: when one can't be read and has an older record, both old records stay.
 -- Never at PLAYER_LOGOUT: the client no longer returns the bags then (SPEC-1 A1).
+-- Returns { ok, counts, bad } for the bags and for the bank (nil: closed), and whether they were stored.
 local function readInventory()
-  local counts, slots = ns.readBags()
-  -- bank open but unreadable: keep both old records rather than fresh bags beside an old bank
-  if bankOpen and not readBank() then return end
-  store(ns.char(), "bags", counts, slots)
+  local c = ns.char()
+  local inv = c and c.inventory
+  if not inv then return nil, nil, false end
+  local counts, slots, bad = ns.readBags()
+  local bags, bank = { ok = counts ~= nil, counts = counts, bad = bad }, nil
+  local bankCounts, bankSlots, bankBad
+  if bankOpen and ns.features.bags then
+    bankCounts, bankSlots, bankBad = readContainers(bankIndexes())
+    bank = { ok = bankSlots > 0, counts = bankCounts, bad = bankBad }
+    if (not bags.ok and inv.bags) or (not bank.ok and inv.bank) then return bags, bank, false end
+  end
+  store(c, "bags", counts, slots)
+  if bank then store(c, "bank", bankCounts, bankSlots) end
+  return bags, bank, true
 end
 local readSoon = ns.coalesce(readInventory, 0.5)
 local readNext = ns.coalesce(readInventory, 0)      -- next frame: one read for a burst (sorting the bank)
@@ -569,23 +579,23 @@ end
 -- /gi scan and the "Scan inventory" button: read now, say what was found (SPEC-1 A5). No AH request.
 function ns.scanInventory()
   if not ns.features.bags then return ns.print("Bag API unavailable (see /gi diag).") end
-  local c = ns.char()
-  local counts, slots, bad = ns.readBags()
-  local function unread(what, where)
-    return what .. ": could not be read right now" .. (where and " (" .. where .. ")" or "") .. ", kept the last record"
+  local bags, bank, stored = readInventory()
+  if not bags then return end
+  local function line(what, r)
+    if not r.ok then
+      return what .. ": could not be read right now" .. (r.bad and " (" .. r.bad .. ")" or "") .. ", kept the last record"
+    elseif not stored then
+      return what .. ": kept the last record, so nothing moved between bags and bank counts twice"
+    end
+    local n = 0
+    for _ in pairs(r.counts) do n = n + 1 end
+    return what .. ": " .. n .. " item types"
   end
-  local okB = store(c, "bags", counts, slots)
-  local function types(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return n end
-  local parts = {}
-  if okB then parts[#parts + 1] = "Bags: " .. types(counts) .. " item types"
-  else parts[#parts + 1] = unread("Bags", bad) end
-  if bankOpen then
-    local bc, bs, bbad = readContainers(bankIndexes())
-    if store(c, "bank", bc, bs) then parts[#parts + 1] = "Bank: " .. types(bc) .. " item types"
-    else parts[#parts + 1] = unread("Bank", bbad) end
+  local parts = { line("Bags", bags) }
+  if bank then parts[2] = line("Bank", bank)
   else
-    local b = c and c.inventory and c.inventory.bank
-    parts[#parts + 1] = (b and b.t) and ("Bank: closed, last read " .. ns.ago(ns.now() - b.t)) or "Bank: never read (open it once)"
+    local b = ns.char().inventory.bank
+    parts[2] = (b and b.t) and ("Bank: closed, last read " .. ns.ago(ns.now() - b.t)) or "Bank: never read (open it once)"
   end
   ns.print("Inventory scan. " .. table.concat(parts, ". ") .. ".")
   ns.offerSave("Inventory scanned.")
