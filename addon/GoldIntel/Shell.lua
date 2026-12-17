@@ -400,8 +400,17 @@ local function buildListPage(p, nav)
   p.sort.tip = "Click to change the order. Remembered per list."
   p.hint = ui.text(p, "tiny", C.muted)
   p.hint:SetPoint("TOPLEFT", 0, y - 29)
+  p.hintY = y - 29
   p.hint:SetPoint("RIGHT", p.sort, "LEFT", -8, 0)
   p.hint:SetWordWrap(false)
+  -- the Cart page's "To Auctionator" (Auctionator.lua ns.atrCartSend): beside the hint, where other pages have Sort.
+  -- Not an AH request: a plain click, never a press's request
+  if nav.key == "Cart" then
+    p.atr = ui.chip(p, "To Auctionator", function() if ns.atrCartSend then ns.atrCartSend() end; Sh.refresh() end)
+    p.atr:SetPoint("TOPRIGHT", 0, y - 25)
+    p.atr.tip = ns.atrCartTip and ns.atrCartTip() or "Make an Auctionator shopping list called \"Gold Intel\" from this house's cart lines."
+    p.atr:Hide()
+  end
   p.list = ui.list(p, ui.ROW_H, { quality = true, hint = "Click: search the AH   Right-click: more",
     columns = (nav.key == "Buy") or nil,          -- Deals, Flips, Vendor: the app's number columns
     onClick = function(d, mouse, row)
@@ -490,6 +499,13 @@ local function layoutChips(p, name)
     p.goldBox:Hide()
   end
   p.sort:SetShown(not NOSORT[name])
+  if p.atr then
+    local on = name == "Shopping" and ns.atrCartAvailable ~= nil and ns.atrCartAvailable()
+    p.atr:SetShown(on and true or false)
+    p.hint:ClearAllPoints()
+    p.hint:SetPoint("TOPLEFT", 0, p.hintY)
+    p.hint:SetPoint("RIGHT", on and p.atr or p.sort, "LEFT", -8, 0)
+  end
   local mode = S().sort[name] or "default"
   for _, o in ipairs(SORTS) do if o.k == mode then p.sort:SetText(o.t) end end
   p.sort:SetOn(mode ~= "default")
@@ -605,6 +621,7 @@ local function auctionsListed()
   for _ in ipairs(a and a.list or {}) do n = n + 1 end
   return n
 end
+ns.auctionsListed = auctionsListed
 
 -- the header's fields (one line): character, gold, the data age of the house you stand at, and what is
 -- waiting to be saved. Sh.headerState() is the same as data (tests, other pages).
@@ -665,9 +682,14 @@ local function refreshBadges()
   local uc, mt, src = 0, 0, "scan"
   if ns.undercutCount then uc, mt, src = ns.undercutCount() end
   local under = uc + mt
-  b.under:Set(under > 0 and ("Undercut " .. under) or "", C.warn,
-    string.format("Your items at this house: %d undercut, %d matched (%s). Click: My auctions", uc, mt,
-      src == "live" and "from your auction list" or "from the last scan or searches"))
+  -- items not checked in the last 15 minutes are not "fine": with no undercut shown, say how many wait for a check
+  -- (only at the AH, where you can check them)
+  local unchecked = under == 0 and ns.scan.ahOpen and ns.uncheckedNote and ns.uncheckedNote() or nil
+  b.under:Set(under > 0 and ("Undercut " .. under) or unchecked or "",
+    under > 0 and C.warn or C.muted,
+    string.format("Your items at this house: %d undercut, %d matched (%s)%s. Click: My auctions", uc, mt,
+      src == "live" and "from your auction list" or "from the last scan or searches",
+      unchecked and ("; " .. unchecked .. " in the last 15 minutes: Check next searches them") or ""))
   local left, here = 0, 0
   for _, c in ipairs(ns.cartList and ns.cartList() or {}) do
     local l = ns.cartLeft(c)

@@ -423,6 +423,9 @@ C_AuctionHouse = {
   SendBrowseQuery = function(q)
     table.insert(MOCK.calls, "SendBrowseQuery " .. tostring(q.searchString))
     if MOCK.blockBrowse then fire("ADDON_ACTION_BLOCKED", "GoldIntel", "C_AuctionHouse.SendBrowseQuery()") return end
+    -- MOCK.holdBrowse: the client keeps showing the OLD list until the answer arrives (a test then sets MOCK.browse and
+    -- MOCK.browseShown and fires the events); MOCK.browsePending says a query is waiting for its answer
+    if MOCK.holdBrowse then MOCK.browsePending = true return end
     MOCK.browseShown = math.min(#(MOCK.browse or {}), 2)
   end,
   GetBrowseResults = function()

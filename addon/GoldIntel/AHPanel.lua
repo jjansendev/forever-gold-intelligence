@@ -58,12 +58,46 @@ function ns.noteOutsideUndercut(itemID, mine, lowest)
 end
 ns.on("AUCTION_HOUSE_CLOSED", function() wipe(told) end)
 
-function ns.applyAuctionatorLowest(mine, lowest)
-  local n = 0
+-- itemID -> when the kept price behind A.others[id] was seen. A warning that came from a kept price (not a search)
+-- is ignored once that is over 15 minutes old, wherever it is read (ns.pruneKept); no timer.
+A.keptAt = A.keptAt or {}
+local function checkAge() return ns.CHECK_AGE or 900 end
+
+function ns.pruneKept()
+  if next(A.keptAt) == nil then return end
+  local now, changed = ns.now(), false
+  for id, at in pairs(A.keptAt) do
+    if now - at > checkAge() then
+      A.keptAt[id] = nil
+      if A.others[id] ~= nil then A.others[id] = nil; changed = true end
+    end
+  end
+  if changed then A.undercuts = computeUndercuts(A.mine, A.others) end
+end
+
+-- seen[id]: when the kept price was observed (nil: just now). Your own reading (a search, or a sniper browse:
+-- ns.priceAge) always wins for 15 minutes, even over a newer kept price: posting and cancelling trust A.others by
+-- ns.priceAge, so a kept price (which may be your own auction, and has no listings behind it) must never stand there
+-- under a search's age. An older reading no longer blocks. No kept price within 15 minutes is unknown, not "not
+-- undercut": a warning an earlier check raised from a kept price is dropped (the next fresh check raises it again);
+-- an old live value is left as it is.
+function ns.applyAuctionatorLowest(mine, lowest, seen)
+  local n, now = 0, ns.now()
   for id, m in pairs(mine) do
     local o = lowest[id]
     if A.mine[id] == nil then A.mine[id] = m end
-    if o and o < m and (A.results[id] == nil) then A.others[id] = o; n = n + 1 end
+    local keptAge = o and (seen and seen[id] and (now - seen[id]) or 0)
+    local live = ns.priceAge and ns.priceAge(id)
+    local liveCurrent = live and live <= checkAge()
+    if not liveCurrent then
+      if o then
+        A.othersLong[id], A.othersShort[id] = nil, nil          -- the kept price replaces what an old search said
+        if o < m then A.others[id] = o; A.keptAt[id] = now - keptAge; n = n + 1
+        else A.others[id] = nil; A.keptAt[id] = nil end
+      elseif A.keptAt[id] then
+        A.others[id] = nil; A.keptAt[id] = nil
+      end
+    end
   end
   A.undercuts = computeUndercuts(A.mine, A.others)
   local under = 0
@@ -120,6 +154,7 @@ local function summarise(itemID, listings)
   -- undercut state for this item from the search
   if mineMin then A.mine[itemID] = mineMin end
   A.others[itemID] = otherMin            -- nil when nobody else lists it now (an old undercut sold or expired)
+  A.keptAt[itemID] = nil                 -- a search reading, not a kept price, stands behind it now
   A.othersLong[itemID] = otherLong or false   -- false: only auctions about to expire (or nobody)
   A.othersShort[itemID] = shortN
   if A.browseOnly then A.browseOnly[itemID] = nil end
@@ -673,6 +708,7 @@ function A.quickList()
   for _, c in ipairs(ns.cartHere(here)) do if ns.cartLeft(c) > 0 then addUnique(list, seen, c.id) end end
   -- this house's shopping list (the app writes one per house; TAB-GAMEA-001)
   for _, s in ipairs(m and m.shopping or {}) do if s.src == "AH" then addUnique(list, seen, s.id) end end
+  ns.pruneKept()
   for _, u in ipairs(A.undercuts) do addUnique(list, seen, u.id) end
   for _, d in ipairs(m and m.deals or {}) do addUnique(list, seen, d.id) end
   for _, c in ipairs(home and home.cross or {}) do
@@ -817,17 +853,22 @@ function ns.postPrice(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind) or {}
   -- the cheapest other seller this visit, as the Sell page and Post next use it (TAB-GAMEA-002: the app's older
-  -- lowest listing was matched even after a fresh search found nobody else)
-  -- lowest listing was matched even after a fresh search found nobody else). Not searched or scanned this
-  -- visit: the app's lowest listing, said so
+  -- lowest listing was matched even after a fresh search found nobody else). Only your own reading of the last 15
+  -- minutes counts: a price kept from Auctionator's scan may be your own auction. Without one: the last known lowest
+  -- listing (the app's, or an older search of yours), said so
   local lowest, age = ns.postLowest(itemID)
+  local note = "\nThe app's lowest listing: not searched this visit (Post next searches it first)"
+  if age and age > checkAge() then
+    lowest, age = nil, nil
+    note = "\nLast known lowest listing: not checked in the last 15 minutes (Post next searches it first)"
+  elseif A.keptAt[itemID] then lowest, age = nil, nil end
   local fromApp = false
   if lowest == nil and age == nil and e.min then lowest, fromApp = e.min, true end
   local sp = ns.sellPrice(itemID, lowest)
   local out
   if sp.action == "post" then
     out = { price = sp.price, why = sp.why .. (lowest and (" (" .. ns.money(lowest) .. ")") or "")
-              .. (fromApp and "\nThe app's lowest listing: not searched this visit (Post next searches it first)" or "") }
+              .. (fromApp and note or "") }
   else
     -- the usual price as the app's posting rules define it (posting.py: the median, else the market value)
     local usual = e.med or e.mv
@@ -1185,6 +1226,7 @@ local function rowsFor(which)
     local listed = {}
     for _, g in ipairs(ns.mineRows()) do listed[g.id] = true end
     -- undercuts found (a search, or Auctionator's scan) before the AH sent your auction list
+    ns.pruneKept()
     for _, u in ipairs(A.undercuts) do
       if not listed[u.id] then
         out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
@@ -1202,6 +1244,13 @@ local function rowsFor(which)
                           note = (g.state == "matched" and "Another seller lists at your price. On Forever the newest listing at a price sells first. " or "")
                             .. (c and ("Cancel next cancels this auction; repost at " .. ns.money(c.repost) .. ".")
                                   or "Not offered for cancelling: your rules wouldn't repost it lower.") }
+      elseif g.state == "unchecked" and A.keptAt[g.id] and g.lowest then
+        -- the only reading is a price kept from Auctionator's scan (15 min at most): shown as that, never as a check
+        out[#out + 1] = { id = g.id, left = yours, warn = g.lowest <= g.unit, color = g.lowest > g.unit and C.muted or nil,
+                          unchecked = true, price = g.unit,
+                          right = "yours " .. ns.money(g.unit) .. " · Auctionator scan " .. ns.ago(ns.now() - A.keptAt[g.id])
+                            .. ": " .. ns.money(g.lowest) .. ", search to confirm",
+                          note = "From the price Gold Intel kept from Auctionator's scan, not a search of yours. Check next (or click the row) searches it; nothing is cancelled from a kept price." }
       elseif g.state == "unchecked" then
         out[#out + 1] = { id = g.id, left = yours, color = C.muted, unchecked = true, price = g.unit,
                           right = "yours " .. ns.money(g.unit) .. " · not checked",
@@ -1322,12 +1371,22 @@ function A.toggle() ns.shell.toggleAH() end
 
 ns.on("AUCTION_HOUSE_SHOW", function()
   hookSellFrames()
-  A.mine, A.others = {}, {}
+  local here = D.currentKind()
+  -- reopened at the same house: what your own searches found in the last 15 minutes still stands. Forgetting the
+  -- price while ns.priceAge still calls the search current would read as "nobody else lists it".
+  local still = {}
+  if A.visitHouse == here then
+    for id, o in pairs(A.others) do
+      local age = not A.keptAt[id] and ns.priceAge(id)
+      if age and age <= checkAge() then still[id] = o end
+    end
+  end
+  A.mine, A.others, A.keptAt = {}, still, {}
   -- another house than the last visit's: its auctions, undercuts and search answers aren't this house's
   -- (TAB-GAMEA-006). My auctions is empty until "Read my auctions"; the Listed badge counts this house.
-  local here = D.currentKind()
   if A.visitHouse and A.visitHouse ~= here then
     A.undercuts, A.results, A.lastSearch, A.othersLong, A.othersShort = {}, {}, nil, {}, {}
+    A.browseAt, A.browseOnly = {}, {}                     -- nor are its sniper readings
     if ns.sell then ns.sell.owned, ns.sell.ownedMin, ns.sell.ownedUnsure = {}, nil, nil end
   end
   A.visitHouse = here

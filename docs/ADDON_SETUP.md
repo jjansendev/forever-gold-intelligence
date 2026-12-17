@@ -33,7 +33,7 @@
 | Bags (at login and when they change); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
-| AH prices (full scans) | Auctionator's scan; read through `Auctionator.API.v1` (no full scan of Gold Intel's own since 0.27) | `GetAuctionPriceByItemID`, `GetAuctionAgeByItemID`, `RegisterForDBUpdate` |
+| AH prices (full scans) | Auctionator's scan; kept from the browse results the game shares (no full scan of Gold Intel's own since 0.27) | `AUCTION_HOUSE_BROWSE_RESULTS_UPDATED/ADDED` after a browse query; Auctionator's `RegisterForDBUpdate` and shopping-list functions |
 | Your active auctions (0.6.0+) | when the AH opens | `C_AuctionHouse.QueryOwnedAuctions` + `OWNED_AUCTIONS_UPDATED` |
 | Auction mail (0.7.0+): sales with price, AH cut and buyer; purchases; expired/cancelled auctions | when you open the mailbox (nothing is taken or deleted) | `GetInboxHeaderInfo`, `GetInboxInvoiceInfo`, `GetInboxItem` |
 | Listings from any AH search (0.7.0+), saved as a partial scan | when search results arrive (yours, Blizzard's, quick scan) | `COMMODITY_SEARCH_RESULTS_UPDATED`, `ITEM_SEARCH_RESULTS_UPDATED` |
@@ -76,7 +76,7 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 - **At the AH** the Gold Intel window docks beside it (see above). Click a row: the AH searches for it and shows how many are listed at or below the target price and what they'd cost.
 - **Quick scan** (button in the panel, or `/gi quick`): searches your important items one after another, one search per press. If this client only allows one search per click, the quick scan stops and says so; click the rows instead.
 - **Posting helper:** put an item in Blizzard's sell form and a box next to the AH suggests a price (1c under the cheapest other seller, but never chasing a dump far below the usual price) with **Use** to fill it in. You click Post.
-- **Undercuts:** after a search, or Auctionator's scan, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
+- **Undercuts:** after a search, your listings that someone has undercut are listed under **Mine** (and mentioned in chat). After Auctionator's scan a kept price at most 15 minutes old can raise a warning in chat; **Mine** shows that item as "not checked" with the scan's price ("Auctionator scan 2 min ago: 90c, search to confirm") until you search it (Check next), and Home and, at the Auction House, the badge say "N not checked" (just "not checked" before your auction list is read). A kept price never makes a cancel row and never replaces a search of yours from the last 15 minutes.
 - **Profession window:** a panel beside it lists your recipes by profit, with cost and profit; click one to open it.
 - **Mail:** sales, purchases and expired auctions are recorded when you open the mailbox and appear in the app (Gold Ledger → Auction sales, and on item pages).
 - **Action times (0.22.0):** the time of each post, purchase, mail take and auction-house open/close is kept per character (the newest 500, about 7 KB) so the app can rank trades by gold per hour of your own time. Recorded after the game's own calls; no extra press or action is added.
@@ -86,28 +86,71 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 
 ## Scanning (Auctionator)
 - **From 0.27:** Gold Intel no longer scans the whole Auction House itself. Full scans are **Auctionator's**:
-  install Auctionator and use its Full Scan. Gold Intel reads Auctionator's prices through Auctionator's public API
-  (`Auctionator.API.v1`), feature-detected; it is not yet verified on the Forever client.
-- **Tooltips:** for an item the app's file has no price for, Gold Intel shows Auctionator's price with its age,
-  labelled as Auctionator's (option: *...including Auctionator's price*).
+  install Auctionator and use its Full Scan. Gold Intel keeps the prices that scan (or any search) shows, see below;
+  it uses Auctionator's public API (`Auctionator.API.v1`) only to see that Auctionator is there, to hear that its
+  database updated, and for the cart list.
+- **What is kept (SPEC-2):** Gold Intel does not use Auctionator's price API for a price, because that list
+  is kept per player faction: it has no house and no time per item. Instead it listens to the auction results the
+  game shares with every addon while Auctionator scans or you search, and keeps each item's price with its own time,
+  for the house you have open (Gadgetzan / Booty Bay / Everlook is Neutral). It sends no request. A small search
+  updates only the items it returned; every other item keeps its price and time. Rows count only after a browse
+  query was sent in this visit (Auctionator's scan or search, Blizzard's window, or Gold Intel's Sniper): the client
+  may still hold last visit's list, and that is not a new observation. Rows that are sold out (quantity 0) or have no
+  readable quantity are skipped. Gear that exists in several versions (any random suffix, a pet, or one item ID seen
+  with different keys) is not kept, because one version's price is not the item's; an item level alone does not
+  matter (every Forever row has one). A row seen again without a new query, with the same price and quantity, keeps
+  its old time; after a new query it is a new observation. Until a query is answered the client still shows the list
+  from before it, so a list identical to the one shown when the query was sent is ignored; an extra page of results
+  counts as the answer. A list in which only an item you searched for this visit changed is ignored too, because an item
+  search updates that item in the old list. **Accepted cost:** a genuine repeat search with such an answer keeps its
+  older prices and times. A failed query stops recording until the next query. `/gi price` shows how many query hooks
+  are installed (0 means nothing will be recorded) and how many rows were skipped.
+- **How old a kept price may be:** at most 15 minutes for the undercut check; at most 12 hours to override the app's
+  price, to give a net, a craft cost, a recipe's output value or a profit. An older price is shown only as the tooltip
+  line "Auctionator price" with its age and the "old" badge, with no net; crafts treat it as no price. Craft lines name
+  the price's age ("your Auctionator scan, 2 h ago"). A recipe's profit comes from the in-game breakdown rather than
+  the app's only when a price in it really came from the kept scan and every auction price in it, the app's too, is at
+  most 12 hours old. A kept price for the output of five times its median or more counts as the median.
+- **Tooltips:** for an item the app's file has no price for, Gold Intel shows the price it kept at this house, with
+  its real age (option: *...including the price kept from Auctionator's scans*). A price whose house is not known is
+  never shown. Where a kept price is newer than the app's prices, tooltips ("Your Auctionator scan") and profession
+  profits use it; an older one steps back. A save from before this fix has no times: its prices are not shown in game
+  (the app still imports them) until a new scan or search renews them.
 - **Undercuts:** when the AH opens and whenever Auctionator's database updates (its scan finished), your auctions at
-  that house are checked against Auctionator's lowest price. Only a price strictly under yours counts: Auctionator
-  gives one lowest price, which may be your own auction, so a matching price is not flagged. A search at the AH
-  gives the live picture.
-- **Your Auctionator scans reach the app:** when Auctionator's scan finishes, Gold Intel asks Auctionator's API for
-  the price of every item it knows (the app's items for that house and the items your account has seen), a few
-  hundred per frame, and keeps those Auctionator scanned that day, per house (a scan at Gadgetzan / Booty Bay /
-  Everlook is kept as Neutral). Where that scan is newer than the app's prices, tooltips ("Your Auctionator scan")
-  and profession profits use it. Your next save sends it to the app: the Umbral Market page and an item's Umbral tab
-  show it as **Your scan**, with its age. Auctionator's own save file is never read (its price database is stored in
-  a private packed format).
+  that house are checked against the lowest price kept for that house. Only a price strictly under yours counts:
+  the kept price may be your own auction, so a matching price is not flagged. A search at the AH gives the live
+  picture: for 15 minutes your own search or Sniper reading stands, even when the scan is newer, so an undercut that
+  appears right after your search shows only once those 15 minutes are over or you search again. After that a kept
+  price may replace it. An item with no price kept in the last 15 minutes is unknown, not "not undercut", and an
+  earlier scan warning for it is dropped until a fresh check raises it again.
+- **Replicate scan:** Auctionator's "replicate" scan (off by default) sends no results to other addons. If it runs,
+  Gold Intel says so once per visit; use Auctionator's normal Full Scan.
+- **Your Auctionator scans reach the app:** the kept prices are sent with your next save (`GoldIntelDB.atr`, a time per
+  item); the Umbral Market page and an item's Umbral tab show them as **Your scan**, with their age. Auctionator's
+  own save file is never read.
+- **Send the cart to Auctionator (SPEC-2 A7):** on the Cart page, **To Auctionator** (shown only when Auctionator's
+  list functions exist) makes the shopping list **Gold Intel** from the cart lines of the house you have open that still
+  have units to buy: an exact name search with the quantity left and your price limit to the copper (the limit goes in
+  as copper; Auctionator writes it as gold and Gold Intel reads the list back and checks name, quantity and limit: any
+  difference is named in chat, never called a success). No auction house request is made and the press's request is
+  not used. It refuses while Auctionator's Shopping tab is shown (a list made there starts searching at once), and when
+  that tab can't be found. With the tab hidden nothing is searched at creation; Auctionator searches when you open the
+  list in its Shopping tab. Lines left out, and said in chat: one gear variant (a plain-name search would match every
+  variant), an item name the game hasn't loaded yet or one with `;` `"` `^`, a line with no price limit (as Fit to my
+  gold: "no price"), and two cart items with one name. Equal item and limit merge; another limit stays its own line.
+  A second press replaces the earlier **Gold Intel** list (and only that one); with nothing to send it is left alone,
+  and chat says it still holds earlier lines, so don't buy from it. Before you buy from the list: it is made for the
+  house you had open; the price limit is checked on the cheapest unit only, so check the total; and units you buy in
+  Auctionator are not taken off the Gold Intel cart, so lower the cart before you send again. A catalog item with
+  another ID but the same name also keeps a line out (one exact search would match both).
 - **Auctionator's cancel scan** (its Cancelling tab) searches each item you have listed. The game shares those
   search results with every addon, so Gold Intel reads them too: your undercut auctions are listed under **Mine**,
   with your own listings told apart from other sellers', and announced in chat once per item per AH visit. The
   tooltip shows the lowest other seller from that search ("Lowest (search here)").
 - **Tooltip not showing a price?** `/gi price` followed by an item link (shift-click the item) or an item id says
-  what Gold Intel knows about it: whether the app's file is loaded and for which houses, the app's price, Auctionator's
-  price and age, and the last search here.
+  what Gold Intel knows about it: whether the app's file is loaded and for which houses, the app's price, the price
+  kept from Auctionator's scans at this house and its age (Auctionator's own live price is shown only as "house
+  unknown, not used"), how many browse rows were read, and the last search here.
 - **Quick scan** (action bar on the Scan page, or `/gi quick`) still searches your important items, one search per
   press. What your searches show is stored and sent to the app with your next save, as before.
 - The app's market prices come from its own sources (Umbral Market, Blizzard snapshots, Forever AH), not from the

@@ -31,7 +31,7 @@ end
 -- In-game prices for an item the app's file has no current price for, labelled by where they come from:
 --   * "Lowest (search)": the cheapest other seller in a search at this AH this visit (Gold Intel's, Blizzard's, or
 --     another addon's such as Auctionator's cancel scan: AHPanel.lua summarise), with its age;
---   * "Auctionator price": Auctionator's last scan (its public API), with its age in days.
+--   * "Auctionator price": the price Gold Intel kept from Auctionator's scans or searches at THIS house, with its age.
 -- `headed`: a Gold Intel header is already there. Credits stay with the app's block: these are not its prices.
 function ns.fallbackLines(itemID, stack, kind, headed)
   local s = GoldIntelDB.settings
@@ -39,20 +39,24 @@ function ns.fallbackLines(itemID, stack, kind, headed)
   local mult = (stack and stack > 1) and stack or 1
   local function amt(c) return ns.money(c * mult) end
   local r = ns.ah and ns.ah.results and ns.ah.results[itemID]
-  local live = r and r.t and (ns.now() - r.t) < 3600 and ns.ah.others and ns.ah.others[itemID] or nil
-  local p, ageDays
-  if s.tooltipAuctionator then p, ageDays = D.auctionator(itemID) end
-  local kept, keptAge
-  if s.tooltipAuctionator and ns.auctionatorNewer then kept, keptAge = ns.auctionatorNewer(itemID, kind) end
-  if kept and (not p or keptAge < (ageDays or 99) * 86400) then p, ageDays = kept, 0 end
+  -- (a price kept from a scan may stand in A.others once the search is over 15 min old: that is not your search's)
+  local live = r and r.t and (ns.now() - r.t) < 3600 and not ns.ah.keptAt[itemID] and ns.ah.others and ns.ah.others[itemID] or nil
+  -- Auctionator's price only from the kept record of THIS house, with its own age (SPEC-2 A4): its live price API
+  -- has no house, so it is never shown here
+  local p, age
+  if s.tooltipAuctionator and ns.auctionatorKept then p, age = ns.auctionatorKept(itemID, kind) end
   if not live and not p then return lines end
   if not headed then
     table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
-      (KIND[kind] or kind) .. (live and ", search this visit" or (", Auctionator scan" .. (ageDays and (ageDays == 0 and ", today" or (", " .. ageDays .. "d old")) or ", age unknown"))), header = true })
+      (KIND[kind] or kind) .. (live and ", search this visit" or (", Auctionator scan " .. ns.ago(age))), header = true })
   end
   if live then table.insert(lines, { "Lowest (search here)", amt(live) .. "  " .. ns.ago(ns.now() - r.t) }) end
-  if p then table.insert(lines, { "Auctionator price", amt(p) .. ((ageDays or 99) > 3 and (" " .. D.BADGE_WARN .. "old|r") or "") }) end
-  if s.tooltipNet then ns.netLines(lines, itemID, kind, live or p, mult, live and "lowest in your search" or "Auctionator's price") end
+  -- over 12 h (D.LIVE_MAX) it is shown with its age and the old badge, and decides nothing: no net from it
+  local old = p and age > D.LIVE_MAX
+  if p then table.insert(lines, { "Auctionator price", amt(p) .. "  " .. ns.ago(age) .. (old and (" " .. D.BADGE_WARN .. "old|r") or "") }) end
+  if s.tooltipNet and (live or (p and not old)) then
+    ns.netLines(lines, itemID, kind, live or p, mult, live and "lowest in your search" or ("Auctionator scan " .. ns.ago(age)))
+  end
   return lines
 end
 
@@ -109,7 +113,7 @@ function ns.tooltipLines(itemID, stack, link)
     if atr then table.insert(lines, { "Your Auctionator scan", amt(atr) .. "  " .. ns.ago(atrAge) }) end
     -- selling it here: what a sale at the market value leaves after this house's cut, and the deposit at risk
     if s.tooltipNet and (atr or e.mv or e.min) then
-      ns.netLines(lines, itemID, kind, atr or e.mv or e.min, mult, atr and "your Auctionator scan" or (e.mv and "market value" or "lowest listed"))
+      ns.netLines(lines, itemID, kind, atr or e.mv or e.min, mult, atr and ("your Auctionator scan " .. ns.ago(atrAge)) or (e.mv and "market value" or "lowest listed"))
     end
     local r = D.resale(e, kind)
     if r and (r.value ~= e.mv or (r.trust and r.vd ~= "ok")) then
@@ -565,9 +569,15 @@ function ns.debugPrice(arg)
   elseif not ns.hasAuctionator() then
     say("Auctionator: loaded, but its price API (Auctionator.API.v1.GetAuctionPriceByItemID) isn't there.")
   else
+    local kind = D.currentKind()
+    local kp, ka = ns.auctionatorKept(id, kind)
+    say(kp and ("Auctionator, kept for the " .. kind .. " house: " .. ns.money(kp) .. ", " .. ns.ago(ka) .. ".") or
+      ("Auctionator, kept for the " .. kind .. " house: no price (run its Full Scan or search the item at that house)."))
     local p, a = D.auctionator(id)
-    say(p and ("Auctionator: " .. ns.money(p) .. (a and (", " .. a .. " day(s) old") or "")) or
-      "Auctionator: no price for it (not in its scans yet: run its Full Scan at the AH).")
+    if p then say("Auctionator's own price (house unknown, not used): " .. ns.money(p) .. (a and (", " .. a .. " day(s) old") or "")) end
+    local br = ns.auctionatorBridge
+    say(string.format("Browse rows read: %d (dropped as gear variants %d, sold out or no quantity %d, stale re-listings %d, unchanged lists ignored %d). Query hooks installed: %d.",
+      br.rows or 0, br.variantRows or 0, br.soldOutRows or 0, br.staleRows or 0, br.unchangedLists or 0, br.hooks or 0))
   end
   local r = ns.ah and ns.ah.results and ns.ah.results[id]
   if r and r.t then say("Last search here: lowest " .. (r.lowest and ns.money(r.lowest) or "none") .. ", " .. ns.ago(ns.now() - r.t) .. ".") end

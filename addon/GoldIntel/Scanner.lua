@@ -1,6 +1,7 @@
 -- Auction House state and stored observations. Gold Intel does NOT scan the whole house itself any more (the owner's
--- decision, 2026-12-13: "Auctionator only"): full scans are Auctionator's, whose prices the addon reads
--- (Auctionator.lua, Data.lua D.auctionator), and the app's market prices come from its own sources. What stays here:
+-- decision, 2026-12-13: "Auctionator only"): full scans are Auctionator's. The addon keeps the browse results the
+-- game shares while Auctionator scans or you search, per house, each item with its own time (Auctionator.lua); the
+-- app's market prices come from its own sources. What stays here:
 -- which house is open (Neutral or faction), the AH open/closed state, and the store for what YOUR searches at the AH
 -- showed (AHPanel.lua), saved for the app like before. Never buys, posts or cancels.
 local _, ns = ...

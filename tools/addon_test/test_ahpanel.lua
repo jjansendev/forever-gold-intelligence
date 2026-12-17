@@ -120,12 +120,26 @@ function T.undercuts_from_auctionators_scan(ns)
   MOCK.owned = { { auctionID = 1, itemKey = { itemID = 2589 }, quantity = 10, buyoutAmount = 1000, status = 0 },
                  { auctionID = 2, itemKey = { itemID = 2772 }, quantity = 1, buyoutAmount = 50, status = 0 } }
   fire("OWNED_AUCTIONS_UPDATED"); advance(2)
+  -- SPEC-2 A4 changed this test: the lowest prices come from the browse results Auctionator's scan sends (kept per
+  -- house with a time), not from its price API, which has no house
+  local function rows(p)
+    local out = {}
+    for id, price in pairs(p) do
+      out[#out + 1] = { itemKey = { itemID = id, itemLevel = 5, itemSuffix = 0, battlePetSpeciesID = 0 }, minPrice = price, totalQuantity = 5 }
+    end
+    return out
+  end
+  C_AuctionHouse.SendBrowseQuery({ searchString = "" })        -- changed with the review fixes: rows count after a query
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", rows(prices))
+  cb(); advance(2)
   expectEq(#ns.ah.undercuts, 1)
   expect(ns.ah.undercuts[1].id == 2589 and ns.ah.undercuts[1].lowest == 90, "undercut on linen")
   expect(contains(MOCK.printed, "undercut on 1 item"), "warned")
   -- Auctionator's next scan: linen is back above mine; ore now under
   MOCK.printed = {}
   prices[2772] = 40
+  C_AuctionHouse.SendBrowseQuery({ searchString = "" })
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", rows({ [2772] = 40 }))
   cb()
   local ids = {}
   for _, u in ipairs(ns.ah.undercuts) do ids[u.id] = u.lowest end

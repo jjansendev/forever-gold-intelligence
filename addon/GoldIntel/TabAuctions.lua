@@ -525,7 +525,9 @@ function TA.summary(i, sec)
       local n = 0
       for _, g in ipairs(ns.mineRows()) do n = n + g.auctions end
       local u, m = ns.undercutCount()
+      local nc = ns.uncheckedCount()
       t[#t + 1] = "live here: " .. plural(n, "auction") .. ", " .. u .. " undercut" .. (m > 0 and (", " .. m .. " matched") or "")
+        .. (nc > 0 and (", " .. nc .. " not checked") or "")
     elseif ns.scan.ahOpen then
       t[#t + 1] = "live: press Read my auctions"
     end

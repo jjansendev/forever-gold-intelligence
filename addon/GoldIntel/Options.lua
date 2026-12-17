@@ -10,7 +10,7 @@ local OPTIONS = {
   { key = "tooltipCraft", label = "  ...including craft cost and profit", indent = true },
   { key = "tooltipVendor", label = "  ...including vendor prices", indent = true },
   { key = "tooltipNet", label = "  ...including what a sale here nets after the cut, and the deposit at risk", indent = true },
-  { key = "tooltipAuctionator", label = "  ...including Auctionator's price for items the app has no price for", indent = true },
+  { key = "tooltipAuctionator", label = "  ...including the price kept from Auctionator's scans for items the app has no price for", indent = true },
   { key = "tooltipDisenchant", label = "  ...including what it disenchants into (likely materials, average value after the cut; your rates when the app has them)", indent = true },
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
