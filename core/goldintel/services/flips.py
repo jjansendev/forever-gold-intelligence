@@ -750,27 +750,38 @@ class FlipsMixin(ServicesPart):
                     continue                               # not even the asking price pays
                 cands.append((iid, price, source, a, ask))
         cleared = self.cleared_many(market_id, [str(c[0]) for c in cands])
-        ages = self.cheapest_listing_ages_h(market_id, {str(c[0]): c[3].observed_at for c in cands if c[3].observed_at})
+        # the filters that come before the cheapest listing's age is read, in candidate order; a skip is kept as an
+        # entry (not counted yet) so the count's insertion order stays what one loop over every candidate gave
+        pre: list = []
         for iid, price, source, a, ask in cands:
             cl = cleared[str(iid)]
             if cl is not None:
                 if not cl["units"]:
-                    skipped["listed above vendor price, but none sold in 7 days"] += 1
+                    pre.append((None, "listed above vendor price, but none sold in 7 days"))
                     continue
                 sell, per_day, basis = min(ask, cl["sold_unit"]), cl["per_day"], "sold price (7 days, as the demand model counts sales)"
             else:
                 per_day = a.demand.get("units_per_day")
                 if not per_day:
-                    skipped["no sign it sells (needs Blizzard snapshots or two full scans)"] += 1
+                    pre.append((None, "no sign it sells (needs Blizzard snapshots or two full scans)"))
                     continue
                 sell, basis = ask, "market value (no sale prices yet)"
             if per_day < 0.5:
-                skipped["sells under one every two days"] += 1
+                pre.append((None, "sells under one every two days"))
                 continue
             supply_days = round((a.units or 0) / per_day, 1) if per_day else None
             if supply_days is not None and supply_days > 14:
-                skipped["already 14+ days of stock listed at the current sales pace"] += 1
+                pre.append((None, "already 14+ days of stock listed at the current sales pace"))
                 continue
+            pre.append(((iid, price, source, a, ask, sell, per_day, basis, supply_days), None))
+        # the age is read for the survivors only, in one bulk call
+        ages = self.cheapest_listing_ages_h(market_id, {str(e[0][0]): e[0][3].observed_at for e in pre
+                                                        if e[0] is not None and e[0][3].observed_at})
+        for surv, reason in pre:
+            if surv is None:
+                skipped[reason] += 1
+                continue
+            iid, price, source, a, ask, sell, per_day, basis, supply_days = surv
             stuck_h = ages.get(str(iid))
             net = int(sell * (1 - cut))
             if net <= price:
