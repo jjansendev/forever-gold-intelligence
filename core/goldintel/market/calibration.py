@@ -430,9 +430,11 @@ def candidate_durations(repo=None) -> tuple[tuple[int, ...], str]:
 def _post_time(a: dict, durations_s: tuple[int, ...] = DURATIONS_S) -> int:
     """When the auction was posted: first seen + (time left then - its listing length), the listing length
     being the shortest candidate that holds that much time left. More time left than the longest candidate:
-    not a known length, so first seen (never a post time after it was seen)."""
+    not a known length, so first seen (never a post time after it was seen). No time left, or 0 or less, is
+    "unrecorded", not "about to expire": the addon writes 0 when the client gave no timeLeftSeconds
+    (AHButton.lua `tonumber(a.timeLeftSeconds) or 0`), and alerts.auction_ends reads 0/None the same way (KI-24)."""
     tl = a["first_time_left_s"]
-    if tl is None:
+    if tl is None or tl <= 0:
         return a["first_seen"]
     dur = next((d for d in durations_s if d >= tl), None)
     if dur is None:

@@ -515,3 +515,34 @@ def test_late_lookback_counts_from_last_seen_not_first_seen():
     repo.conn.execute("UPDATE own_auction_track SET first_seen=? WHERE auction_id=501", (now - 32 * 86_400_000,))
     cal.match_outcomes(repo, now)
     assert _track(repo, 501)["outcome_source"] == "mail"
+
+
+# ── KI-24: a time left of 0 (or less) is unrecorded, not "listed one full length ago" ─────────────
+@pytest.mark.parametrize("tl", [0, -5])
+def test_post_time_unrecorded_time_left_is_first_seen(tl):
+    a = {"first_seen": T, "first_time_left_s": tl}
+    assert cal._post_time(a) == T
+
+
+def test_post_time_none_unchanged():
+    assert cal._post_time({"first_seen": T, "first_time_left_s": None}) == T
+
+
+@pytest.mark.parametrize("hours", [2, 8, 24])
+def test_post_time_positive_time_left_unchanged(hours):
+    a = {"first_seen": T, "first_time_left_s": hours * 3600}
+    assert cal._post_time(a, (2 * 3600, 8 * 3600, 24 * 3600)) == T                # full length left: posted just now
+    a = {"first_seen": T, "first_time_left_s": hours * 3600 - 1800}
+    assert cal._post_time(a, (2 * 3600, 8 * 3600, 24 * 3600)) == T - 1800 * 1000   # 30 min into its length
+
+
+def test_share_zero_time_left_adds_no_listed_time():
+    repo = SQLiteRepository()
+    now = T + 3 * 86_400_000
+    start = now - 86_400_000
+    repo.conn.execute("INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, "
+                      "buyout, first_seen, last_seen, first_time_left_s, outcome, outcome_source, outcome_at, updated_at) "
+                      "VALUES (1,1,'f',?,2589,10,1000,?,?,0,'sold','addon',?,0)", (HORDE, start, start, start + 3 * H))
+    cal.compute_shares(repo, now)
+    sh = repo.one("SELECT * FROM demand_share WHERE item_key='2589'")
+    assert abs(sh["listed_h"] - 3) < 0.01                                          # seen -> ended, not 2 h earlier
