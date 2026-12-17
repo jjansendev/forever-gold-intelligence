@@ -251,8 +251,12 @@ def test_vendor_flips_equal_main_on_the_house_context_sample(tmp_path, hour):
         HC.NOW[0] = was
 
 
-SEEN: dict = {}
-SEEDS = [21, 23, 26, 28, 32, 33]
+# seed -> (skip reasons reached, "no profit after the expected deposit loss" skips, a tie in the counts): the order of
+# `skipped` only shows where counts tie and the last reason needs deposits, so together the houses must have both
+EXPECT = {21: (6, 3, True), 23: (4, 2, True), 26: (2, 0, False), 28: (4, 3, True), 32: (5, 1, True), 33: (4, 0, True)}
+SEEDS = list(EXPECT)
+assert sum(t for _, _, t in EXPECT.values()) >= 2 and max(r for r, _, _ in EXPECT.values()) == len(REASONS)
+assert sum(d for _, d, _ in EXPECT.values()) > 0
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -278,7 +282,10 @@ def test_vendor_flips_equal_main_on_random_houses_and_ages_see_only_survivors(tm
     rows, skipped = got
     reasons = {s["reason"] for s in skipped}
     assert len(rows) >= 1, (len(rows), reasons)
-    SEEN[seed] = (reasons, len({s["count"] for s in skipped}) < len(skipped))      # (reasons, a tie in the counts)
+    # the house still reaches what it was chosen for (frozen, measured on main's loop too: the outputs are equal)
+    assert (len(reasons), sum(s["count"] for s in skipped if s["reason"] == REASONS[5]),
+            len({s["count"] for s in skipped}) < len(skipped)) == EXPECT[seed], (seed, reasons)
+    assert reasons <= set(REASONS)
     assert [s["reason"] for s in skipped] == [s["reason"] for s in want[1]]
     assert _run(path, PINNED + HOUR, HORDE, 3, "new") == _run(path, PINNED + HOUR, HORDE, 3, "main")
     # one bulk call; its keys are the survivors of the filters before the age, not every candidate
@@ -288,12 +295,3 @@ def test_vendor_flips_equal_main_on_random_houses_and_ages_see_only_survivors(tm
     assert len(spy[0]) <= len(cand_spy[0]) - pre_age_skips, (len(spy[0]), len(cand_spy[0]), pre_age_skips)
     assert len(spy[0]) < len(cand_spy[0])                                          # fewer keys than candidates
     assert {r["item_id"] for r in rows} <= {int(k) for k in spy[0]}
-
-
-def test_the_random_houses_together_reach_every_skip_reason_and_tied_counts():
-    """Order of `skipped` only shows where counts tie, and the last two reasons need deposits: the houses must reach
-    all six reasons and have ties, or the order check above is vacuous."""
-    if set(SEEN) != set(SEEDS):
-        pytest.skip("needs all the random-house runs above in this session")
-    assert set().union(*(r for r, _ in SEEN.values())) == set(REASONS)
-    assert sum(t for _, t in SEEN.values()) >= 2
