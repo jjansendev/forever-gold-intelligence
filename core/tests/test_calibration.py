@@ -584,16 +584,18 @@ def test_zero_time_left_expiry_is_costlier_than_any_known_end_fit():
 def test_zero_time_left_expiry_needs_the_snapshot_bracket_and_the_longest_length():
     a = _tr(snap_last_at=T + 20 * MIN, snap_gone_at=T + 40 * MIN)
     assert cal._candidate_cost(a, _ml("expired", T + 30 * MIN)) == cal.EXPIRY_TOL_MS + 1
-    assert cal._candidate_cost(a, _ml("expired", T + 45 * MIN)) is not None        # within SLACK_MS of it
+    assert cal._candidate_cost(a, _ml("expired", T + 45 * MIN)) == cal.EXPIRY_TOL_MS + 1 + 5 * MIN   # 5 min past it
+    assert cal._candidate_cost(a, _ml("expired", T + 15 * MIN)) == cal.EXPIRY_TOL_MS + 1 + 5 * MIN   # 5 min before it
     assert cal._candidate_cost(a, _ml("expired", T + 60 * MIN)) is None
     assert cal._candidate_cost(a, _ml("expired", T + 5 * MIN)) is None
     assert cal._candidate_cost(_tr(), _ml("expired", T + max(cal.DURATIONS_S) * 1000 + cal.SLACK_MS + 1)) is None
 
 
-def test_zero_time_left_cancellation_window_covers_a_48h_listing():
+def test_unknown_end_sale_window_covers_a_48h_listing():
     assert 48 * 3600 in cal.DURATIONS_S
     a = _tr(time_left_s=None)                                                      # the old 24 h fallback case
     assert cal._candidate_cost(a, _ml("sale", T + 30 * H)) is not None             # past the old fixed 24 h
+    assert cal._candidate_cost(a, _ml("sale", T + 47 * H)) is not None             # near the end of a 48 h one
     assert cal._candidate_cost(a, _ml("sale", T + 49 * H + 66 * MIN)) is None
 
 
@@ -612,3 +614,7 @@ def test_known_end_auction_claims_the_expiry_before_a_zero_time_left_one():
     cal.match_outcomes(repo, T + 12 * H)
     assert _track(repo, 1)["outcome"] == "expired"
     assert _track(repo, 2)["outcome"] is None
+
+
+def test_zero_time_left_cancellation_at_30h_matches():
+    assert cal._candidate_cost(_tr(), _ml("cancelled", T + 30 * H)) is not None
