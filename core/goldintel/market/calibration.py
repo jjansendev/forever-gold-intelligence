@@ -194,7 +194,9 @@ def _write(repo: SQLiteRepository, what: str, sql: str, rows: list[tuple], befor
 
 # ── outcomes from mail ───────────────────────────────────────────────────────────────────────────
 def _expected_end(a: dict) -> int | None:
-    if a["last_active"] is not None and a["time_left_s"] is not None:
+    """When the auction ends, from its last active sighting; None when unknown. A time left of 0 is the
+    addon's "no value" fallback (AHButton.lua), not "ends now" (KI-30), as in _post_time (KI-24)."""
+    if a["last_active"] is not None and a["time_left_s"] is not None and a["time_left_s"] > 0:
         return a["last_active"] + a["time_left_s"] * 1000
     return None
 
@@ -209,14 +211,25 @@ def _candidate_cost(a: dict, m: dict) -> float | None:
     if a["seen_sold"]:
         end = a["last_seen"] + SALE_MAIL_DELAY_MS + SLACK_MS
     else:
-        end = (end_auction if end_auction is not None else a["first_seen"] + 24 * 3_600_000) + SALE_MAIL_DELAY_MS + SLACK_MS
+        # unknown end: the longest listing length in force (not a fixed 24 h, which cut a 48 h listing off)
+        longest_end = a["first_seen"] + max(DURATIONS_S) * 1000
+        end = (end_auction if end_auction is not None else longest_end) + SALE_MAIL_DELAY_MS + SLACK_MS
     if a["gone_at"] is not None:
         end = min(end, a["gone_at"] + SALE_MAIL_DELAY_MS + SLACK_MS)
     if not (start <= t <= end):
         return None
     if kind == "expired":
         if end_auction is None:
-            return None
+            # KI-30: end unknown: no 45 min test; the longest listing length and the snapshots bracket the
+            # removal. Costlier than any known-end fit (> EXPIRY_TOL_MS), so those claim their mails first.
+            if t > a["first_seen"] + max(DURATIONS_S) * 1000 + SLACK_MS:
+                return None
+            lo, hi = a["snap_last_at"], a["snap_gone_at"]
+            if (lo is not None and t < lo - SLACK_MS) or (hi is not None and t > hi + SLACK_MS):
+                return None
+            out = max(0, lo - t) if lo is not None else 0
+            out += max(0, t - hi) if hi is not None else 0
+            return EXPIRY_TOL_MS + 1 + out
         cost = abs(t - end_auction)
         if cost > EXPIRY_TOL_MS:
             return None
@@ -430,9 +443,11 @@ def candidate_durations(repo=None) -> tuple[tuple[int, ...], str]:
 def _post_time(a: dict, durations_s: tuple[int, ...] = DURATIONS_S) -> int:
     """When the auction was posted: first seen + (time left then - its listing length), the listing length
     being the shortest candidate that holds that much time left. More time left than the longest candidate:
-    not a known length, so first seen (never a post time after it was seen)."""
+    not a known length, so first seen (never a post time after it was seen). No time left, or 0 or less, is
+    "unrecorded", not "about to expire": the addon writes 0 when the client gave no timeLeftSeconds
+    (AHButton.lua `tonumber(a.timeLeftSeconds) or 0`), and alerts.auction_ends reads 0/None the same way (KI-24)."""
     tl = a["first_time_left_s"]
-    if tl is None:
+    if tl is None or tl <= 0:
         return a["first_seen"]
     dur = next((d for d in durations_s if d >= tl), None)
     if dur is None:

@@ -515,3 +515,106 @@ def test_late_lookback_counts_from_last_seen_not_first_seen():
     repo.conn.execute("UPDATE own_auction_track SET first_seen=? WHERE auction_id=501", (now - 32 * 86_400_000,))
     cal.match_outcomes(repo, now)
     assert _track(repo, 501)["outcome_source"] == "mail"
+
+
+# ── KI-24: a time left of 0 (or less) is unrecorded, not "listed one full length ago" ─────────────
+@pytest.mark.parametrize("tl", [0, -5])
+def test_post_time_unrecorded_time_left_is_first_seen(tl):
+    a = {"first_seen": T, "first_time_left_s": tl}
+    assert cal._post_time(a) == T
+
+
+def test_post_time_none_unchanged():
+    assert cal._post_time({"first_seen": T, "first_time_left_s": None}) == T
+
+
+@pytest.mark.parametrize("hours", [2, 8, 24])
+def test_post_time_positive_time_left_unchanged(hours):
+    a = {"first_seen": T, "first_time_left_s": hours * 3600}
+    assert cal._post_time(a, (2 * 3600, 8 * 3600, 24 * 3600)) == T                # full length left: posted just now
+    a = {"first_seen": T, "first_time_left_s": hours * 3600 - 1800}
+    assert cal._post_time(a, (2 * 3600, 8 * 3600, 24 * 3600)) == T - 1800 * 1000   # 30 min into its length
+
+
+def test_share_zero_time_left_adds_no_listed_time():
+    repo = SQLiteRepository()
+    now = T + 3 * 86_400_000
+    start = now - 86_400_000
+    repo.conn.execute("INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, "
+                      "buyout, first_seen, last_seen, first_time_left_s, outcome, outcome_source, outcome_at, updated_at) "
+                      "VALUES (1,1,'f',?,2589,10,1000,?,?,0,'sold','addon',?,0)", (HORDE, start, start, start + 3 * H))
+    cal.compute_shares(repo, now)
+    sh = repo.one("SELECT * FROM demand_share WHERE item_key='2589'")
+    assert abs(sh["listed_h"] - 3) < 0.01                                          # seen -> ended, not 2 h earlier
+
+
+# ── KI-30: a time left of 0 is an unknown end, not "ends at last_active" ─────────────────────────
+def _tr(**kw):
+    a = {"seen_sold": 0, "first_seen": T, "last_seen": T, "last_active": T, "time_left_s": 0, "gone_at": None,
+         "snap_last_at": None, "snap_gone_at": None, "buyout": 2000, "quantity": 20}
+    a.update(kw)
+    return a
+
+
+def _ml(kind, t, gross=2000):
+    return {"kind": kind, "occurred_at": t, "gross": gross}
+
+
+def test_expected_end_unknown_for_zero_or_negative_time_left():
+    assert cal._expected_end(_tr(time_left_s=0)) is None
+    assert cal._expected_end(_tr(time_left_s=-1)) is None
+    assert cal._expected_end(_tr(time_left_s=None)) is None
+    assert cal._expected_end(_tr(time_left_s=3600)) == T + 3_600_000
+
+
+def test_zero_time_left_sale_at_3h_matches():
+    assert cal._candidate_cost(_tr(), _ml("sale", T + 3 * H)) is not None
+
+
+def test_zero_time_left_cancellation_at_2h_matches():
+    assert cal._candidate_cost(_tr(), _ml("cancelled", T + 2 * H)) is not None
+
+
+def test_zero_time_left_expiry_is_costlier_than_any_known_end_fit():
+    c = cal._candidate_cost(_tr(), _ml("expired", T + 30 * MIN))
+    assert c is not None and c > cal.EXPIRY_TOL_MS
+    assert cal._candidate_cost(_tr(time_left_s=3600), _ml("expired", T + 30 * MIN)) < cal.EXPIRY_TOL_MS
+
+
+def test_zero_time_left_expiry_needs_the_snapshot_bracket_and_the_longest_length():
+    a = _tr(snap_last_at=T + 20 * MIN, snap_gone_at=T + 40 * MIN)
+    assert cal._candidate_cost(a, _ml("expired", T + 30 * MIN)) == cal.EXPIRY_TOL_MS + 1
+    assert cal._candidate_cost(a, _ml("expired", T + 45 * MIN)) == cal.EXPIRY_TOL_MS + 1 + 5 * MIN   # 5 min past it
+    assert cal._candidate_cost(a, _ml("expired", T + 15 * MIN)) == cal.EXPIRY_TOL_MS + 1 + 5 * MIN   # 5 min before it
+    assert cal._candidate_cost(a, _ml("expired", T + 60 * MIN)) is None
+    assert cal._candidate_cost(a, _ml("expired", T + 5 * MIN)) is None
+    assert cal._candidate_cost(_tr(), _ml("expired", T + max(cal.DURATIONS_S) * 1000 + cal.SLACK_MS + 1)) is None
+
+
+def test_unknown_end_sale_window_covers_a_48h_listing():
+    assert 48 * 3600 in cal.DURATIONS_S
+    a = _tr(time_left_s=None)                                                      # the old 24 h fallback case
+    assert cal._candidate_cost(a, _ml("sale", T + 30 * H)) is not None             # past the old fixed 24 h
+    assert cal._candidate_cost(a, _ml("sale", T + 47 * H)) is not None             # near the end of a 48 h one
+    assert cal._candidate_cost(a, _ml("sale", T + 49 * H + 66 * MIN)) is None
+
+
+def test_known_end_auction_claims_the_expiry_before_a_zero_time_left_one():
+    repo = SQLiteRepository()
+    _import(repo, T_S - 3600, [])                                                  # creates the character
+    cid = repo.one("SELECT character_id FROM character")["character_id"]
+    for aid, tl in ((1, 4500), (2, 0)):
+        repo.conn.execute("INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, "
+                          "buyout, first_seen, last_seen, last_active, time_left_s, first_time_left_s, updated_at) "
+                          "VALUES (?,?,'f',?,2589,20,2000,?,?,?,?,?,0)", (aid, cid, HORDE, T, T, T, tl, tl))
+    repo.conn.execute("INSERT INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, quantity, gross, "
+                      "cut, net, fingerprint) VALUES (?,'expired',?,?,2589,20,NULL,NULL,NULL,'ki30')",
+                      (cid, T + 30 * MIN, HORDE))
+    repo.commit()
+    cal.match_outcomes(repo, T + 12 * H)
+    assert _track(repo, 1)["outcome"] == "expired"
+    assert _track(repo, 2)["outcome"] is None
+
+
+def test_zero_time_left_cancellation_at_30h_matches():
+    assert cal._candidate_cost(_tr(), _ml("cancelled", T + 30 * H)) is not None
