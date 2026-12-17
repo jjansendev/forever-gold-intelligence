@@ -112,11 +112,14 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
     check(`#/${old} opens the Trading Desk`, await page.evaluate(() => location.hash === '#/desk' && document.querySelector('#page-title').textContent === 'Trading Desk'));
   }
   await page.goto(BASE + '/#/cross'); await settle(page);
+  const NAV_ENTRIES = ['Trading Desk', 'Alerts', 'Market Scanner', 'Market list', 'Market Trends', 'Shared Sales', 'Flips', 'Cart', 'Posting & Sniper',
+    'Content Events', 'Crafting', 'Farming', 'Gold & P&L', 'Holdings', 'My Auctions', 'Track Record', 'Characters', 'AI Advisor', 'Settings'];   // NAV in web/app.js, in order
   const nav = await page.evaluate(() => ({ links: document.querySelectorAll('#nav-list a').length,
+    labels: [...document.querySelectorAll('#nav-list a .nav-label')].map((s) => s.textContent.trim()),
     active: [...document.querySelectorAll('#nav-list a.active')].map((a) => a.textContent.trim()),
     tab: [...document.querySelectorAll('#page-tabs a[aria-current=page]')].map((a) => a.textContent.trim()),
     strip: [...document.querySelectorAll('#desk-strip .strip-cell')].map((c) => c.querySelector('.strip-value').textContent.trim()) }));
-  check('sidebar: 18 entries, Flips active, tab shown', nav.links === 18 && nav.active.join() === 'Flips' && nav.tab.join() === 'Neutral ⇄ Faction', JSON.stringify(nav));
+  check(`sidebar: ${NAV_ENTRIES.length} entries, Flips active, tab shown`, nav.links === NAV_ENTRIES.length && nav.labels.join('|') === NAV_ENTRIES.join('|') && nav.active.join() === 'Flips' && nav.tab.join() === 'Neutral ⇄ Faction', JSON.stringify(nav));
   // 0.24.0: the strip also carries the realised net over 7 and 30 days (the Desk's old KPI row)
   check('desk strip: 8 figures, none a bare zero', nav.strip.length === 8 && !nav.strip.some((t) => /^0c?$/.test(t)), JSON.stringify(nav.strip));
   // the desk: Best actions first, the board, the side column; no KPI tiles repeating the strip

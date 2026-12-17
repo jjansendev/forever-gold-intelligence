@@ -16,6 +16,7 @@
 | `/gi options` | open the options panel (also Game Menu > Options > AddOns > Gold Intel, or right-click the minimap button) |
 | `/gi panel` | show or hide the Gold Intel window at the AH |
 | `/gi quick` | quick scan at the AH (your watchlist, shopping list, deals, flips and undercut items) |
+| `/gi scan` | read your bags now, and the bank if it is open, then offer to save (also "Scan inventory" on the Farm tab) |
 | `/gi selljunk` | sell grey items now (at a vendor) |
 | `/gi reset` | put every Gold Intel window back in its default place, size and scale (nothing is deleted) |
 | `/gi errors` | show the addon's last few errors in chat (useful when something misbehaves) |
@@ -29,7 +30,7 @@
 | Gold and every change, with context (vendor, AH, mail, loot, quest, trainer, repair, trade) | `PLAYER_MONEY` | `GetMoney` |
 | Professions and skill | login, `SKILL_LINES_CHANGED` | `GetProfessions` + `GetProfessionInfo`; `C_TradeSkillUI.GetAllProfessionTradeSkillLines` + `GetProfessionInfoBySkillLineID` for First Aid and other secondaries |
 | Known recipes with **exact reagents and quantities** | when you open a profession window | `C_TradeSkillUI.GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic` |
-| Bags (login/logout); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
+| Bags (at login and when they change); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
 | AH prices (full scans) | Auctionator's scan; read through `Auctionator.API.v1` (no full scan of Gold Intel's own since 0.27) | `GetAuctionPriceByItemID`, `GetAuctionAgeByItemID`, `RegisterForDBUpdate` |

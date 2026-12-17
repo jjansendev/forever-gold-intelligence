@@ -1519,6 +1519,7 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
     _import_disenchants(repo, cid, c, rep, missing)
     inv = _as_dict(c.get("inventory")) or {}
     inv_seen = None
+    inv_read: dict | None = None
     for loc in ("bags", "bank", "auctions"):
         with _rec("inventory"):
             snap = inv.get(loc)
@@ -1541,6 +1542,12 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             if inv_seen is None:
                 inv_seen = repo.get_setting("inventory.seen") or {}
             items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
+            if loc != "auctions" and not items and (items_in or _int((snap or {}).get("slots"), 0) <= 0):
+                # SPEC-1 C1: bags/bank with no items and no readable slots is unknown (the client returned
+                # nothing, e.g. at logout), not empty: delete nothing, stamp nothing. An empty location
+                # with `slots` > 0 was read and is empty; one whose rows are all malformed is unknown as well.
+                # "auctions" keeps its own rule (GI-010).
+                continue
             sk = f"{cid}:{loc}"
             newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
                               (cid, loc))
@@ -1554,10 +1561,21 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             if not items:          # e.g. all your auctions sold: the location is empty now (GI-010)
                 repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at<=?",
                                   (cid, loc, t))
+            # the same record read again (the combined "auctions" keeps the older house's time, GB-078): drop its
+            # rows first, or an item that has left one house would stay listed until the other is re-read
+            repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at=?",
+                              (cid, loc, t))
             repo.replace_inventory(cid, loc, items, t)
             inv_seen[sk] = t
+            if loc != "auctions":              # SPEC-1 C2: a proven read (items, or slots > 0); seen is not proof
+                if inv_read is None:
+                    stored = repo.get_setting("inventory.read")
+                    inv_read = stored if isinstance(stored, dict) else {}
+                inv_read[sk] = max(t, _stored_t(_int(inv_read.get(sk), 0)))
     if inv_seen is not None:
         repo.set_setting("inventory.seen", inv_seen)
+    if inv_read is not None:
+        repo.set_setting("inventory.read", inv_read)
     owned = _as_dict(c.get("owned")) or {}
     if owned:
         faction = (faction or "").lower()

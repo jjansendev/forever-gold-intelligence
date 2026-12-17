@@ -374,3 +374,23 @@ def test_discount_filter_runs_before_the_per_slot_quota(tmp_path, monkeypatch):
     r = app.dispatch("GET", "/api/upgrades", {"character_id": str(cid), "discount_only": "1"}, b"")
     assert [x["item_key"] for x in r["rows"] if x["slot"] == 16] == [last]
     assert r["excluded"]["not below its typical price"] >= len(slot16) - 1
+
+
+def test_upgrade_listing_age_is_the_oldest_listing_of_a_price_tie(tmp_path):
+    """New Sword's cheapest price (50,000) is also asked by an older listing first seen 10 h before the latest scan
+    (inserted after the fresh one, so a higher obs_id): the oldest listing wins the tie (owner decision 2026-12-17)."""
+    path, cid = _world(tmp_path)
+    repo = SQLiteRepository(path)
+    old = repo.conn.execute("INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at, complete, "
+                            "scope, status, note) VALUES ('addon', 'tie-old', ?, ?, ?, 1, 'all', 'ok', 'tie')",
+                            (MKT, NOW - 11 * H, NOW - 11 * H)).lastrowid
+    new = repo.one("SELECT batch_id FROM auction_observation WHERE market_id=? AND observed_at=? LIMIT 1", (MKT, NOW - H))["batch_id"]
+    for batch, at in ((old, NOW - 11 * H), (new, NOW - H)):
+        repo.conn.execute("INSERT INTO auction_observation (batch_id, source, market_id, item_key, item_id, auction_ref, "
+                          "quantity, unit_buyout, listing_count, observed_at, confidence) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                          (batch, "addon", MKT, str(NEW_SWORD), NEW_SWORD, "tie-listing", 1, 50_000, 1, at, 0.9))
+    repo.commit()
+    repo.close()
+    r = App(path, clock=lambda: NOW).dispatch("GET", "/api/upgrades", {"character_id": str(cid)}, b"")
+    sw = next(x for x in r["rows"] if x["item_id"] == NEW_SWORD and x["slot"] == 16)
+    assert sw["price"] == 50_000 and sw["listing_age_h"] == 10.0

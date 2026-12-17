@@ -1727,6 +1727,24 @@ function pageTitleOf(name) {
 
 // ── desk strip: your gold at a glance, on every page (R2). Each figure comes from an endpoint a page
 // already uses; one that has nothing recorded says "no data", never 0. ────────────────────────────────
+// ── Inventory reads (SPEC-1 C3). An older app sends none of these fields: then nothing is said (absent is not "never read").
+const READ_LOCATIONS = [["bags", "Bags", "update the addon, log in, then save"], ["bank", "Bank", "open the bank, then save"]];
+function readLines(w) {
+  const loc = w && w.locations;
+  if (!loc || typeof loc !== "object") return [];
+  return READ_LOCATIONS.filter(([k]) => loc[k] && typeof loc[k] === "object" && "read_at" in loc[k]).map(([k, label, fix]) => {
+    const t = loc[k].read_at;
+    return t ? `${label} read ${age(t)}` : `${label} never read: ${fix}`;
+  });
+}
+// true only when the app says so; absent (an older app) is not "incomplete"
+const incomplete = (o) => !!o && o.net_worth_complete === false;
+const notCountedText = (o) => "Not counted: " + (o && o.net_worth_basis ? o.net_worth_basis.replace(/^(not counted|a lower bound): /, "") : "some bags or banks, never read");
+
+// how old the oldest bags or bank record in the account total is
+const oldestReadText = (a) => a && a.oldest_read && a.oldest_read.read_at
+  ? `Oldest record: ${a.oldest_read.location}, ${age(a.oldest_read.read_at)}` : "";
+
 // Pure: the strip's figures from the answers (any of them may be null = that request failed).
 function deskFigures({ worth, portfolio, auctions, cart, ledger }) {
   const acct = worth && worth.account;
@@ -1734,7 +1752,8 @@ function deskFigures({ worth, portfolio, auctions, cart, ledger }) {
   const out = [];
   out.push({ key: "total", label: "Net worth", href: "#/characters", accent: true,
     value: acct && acct.gold_known ? acct.net_worth : null,
-    tip: acct ? `Gold on ${acct.gold_known} character(s) plus their stock at the AH sell price (an estimate, before the AH cut)` + (acct.unpriced_types ? `; ${acct.unpriced_types} item type(s) have no price and aren't counted` : "") : "",
+    tip: acct ? `Gold on ${acct.gold_known} character(s) plus their stock at the AH sell price (an estimate, before the AH cut)` + (acct.unpriced_types ? `; ${acct.unpriced_types} item type(s) have no price and aren't counted` : "") + (incomplete(acct) ? `. ${notCountedText(acct)}` : "") + (oldestReadText(acct) ? `. ${oldestReadText(acct)}` : "") : "",
+    note: acct && acct.gold_known && incomplete(acct) ? "incomplete" : "",
     why: "No character gold recorded yet: log in with the addon and import its file" });
   out.push({ key: "liquid", label: "Liquid gold", href: "#/ledger", value: liquid,
     tip: "Gold your characters carry, from the addon's latest snapshot of each", why: "No character gold recorded yet" });
@@ -6713,18 +6732,20 @@ route("characters", "Characters", async () => {
     : h("span", { class: "pill bad", title: "No AH price at this house and no vendor price: not counted in the totals" }, "unpriced");
   const basisLine = (by) => Object.entries(by || {}).sort((x, y) => y[1] - x[1]).map(([b, v]) => `${WORTH_BASIS[b] ? WORTH_BASIS[b][1] : b} ${moneyText(v)}`).join(" · ");
   const acct = A ? card(["Account net worth", info(A.note)],
-    figs([["Net worth", money(A.net_worth), ["gold + stock ", estTag()], { key: true, lg: true }],
+    figs([[incomplete(A) ? "Net worth (incomplete)" : "Net worth", money(A.net_worth), incomplete(A) ? [notCountedText(A), " ", estTag()] : ["gold + stock ", estTag()], { key: true, lg: true }],
       ["Gold", money(A.gold), `on ${A.gold_known} of ${A.characters} character${A.characters === 1 ? "" : "s"}`],
       ["Stock", money(A.stock_value), basisLine(A.by_basis) || "nothing priced"],
       A.unpriced_types ? ["Unpriced", h("span", { class: "warn" }, String(A.unpriced_types)), "item types (not counted)"] : null]),
-    h("p", { class: "note" }, `Valued at ${A.market_id ? marketLabel(A.market_id) : "no market"} (a character's home house when it has one). `, A.note)) : null;
+    h("p", { class: "note" }, `Valued at ${A.market_id ? marketLabel(A.market_id) : "no market"} (a character's home house when it has one). `, A.note, oldestReadText(A) ? ` ${oldestReadText(A)}` : "",
+      oldestReadText(A) && A.oldest_read.character ? [" (", h("span", { class: "pii" }, A.oldest_read.character), ")"] : "")) : null;
   return h("div", { class: "grid" }, acct, h("div", { class: "grid g2" }, state.chars.map((c) => {
     const w = c.worth;
     const inv = (c.inventory || []).slice();
     return card([`${c.name}`, h("span", { class: "pill" }, `${c.level ?? "?"} ${c.race ?? ""} ${c.class ?? ""} · ${c.faction ?? "?"}`)],
       figs([["Gold", money(c.gold), ["observed ", age(c.gold_observed_at)]],
-        w ? ["Stock at market", inv.length ? money(w.stock_value) : money(null), w.unpriced_rows ? `${w.unpriced_rows} unpriced` : "", { title: basisLine(w.by_basis) }] : null,
-        w ? ["Net worth", money(w.net_worth), w.net_worth === null ? "no gold or bags seen yet" : w.gold_known ? "gold + stock" : "stock only: gold not seen yet"] : null]),
+        w ? ["Stock at market", inv.length || (w.locations && w.locations.bags.read_at && w.locations.bank.read_at) ? money(w.stock_value) : money(null), w.unpriced_rows ? `${w.unpriced_rows} unpriced` : "", { title: basisLine(w.by_basis) }] : null,
+        w ? [incomplete(w) ? "Net worth (incomplete)" : "Net worth", money(w.net_worth), incomplete(w) ? notCountedText(w) : w.net_worth === null ? "no gold or bags seen yet" : w.gold_known ? "gold + stock" : "stock only: gold not seen yet"] : null]),
+      readLines(w).map((t) => h("div", { class: "sub read-line" }, t)),
       h("div", { class: "sub" }, `${c.known_recipes} known recipes · ${c.sessions} farming sessions · 30-day net `, money(c.income_30d)),
       table([{ key: "name", label: "Profession" }, { key: "skill", label: "Skill", num: true, render: (p) => `${p.skill} / ${p.max_skill}` }, { key: "observed_at", label: "Seen", render: (p) => p.observed_at > 1e11 ? age(p.observed_at) : "unknown" }], c.professions, { id: "prof" + c.character_id, empty: "No professions recorded." }),
       h("details", {}, h("summary", {}, `Inventory (${inv.length} item types${w && inv.length ? ", worth " + moneyText(w.stock_value) + (w.unpriced_rows ? ` + ${w.unpriced_rows} unpriced` : "") : ""})`),
@@ -6732,7 +6753,7 @@ route("characters", "Characters", async () => {
           { key: "name", label: "Item", wrap: true, sortVal: (r) => r.name || "", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
           { key: "quantity", label: "Qty", num: true },
           ...(w ? [{ key: "unit_value", label: "Each", num: true, render: (r) => r.unit_value === null ? h("span", { class: "sub" }, "–") : money(r.unit_value) },
-            { key: "value", label: "Value", num: true, tip: "What the whole stack is worth at market", render: (r) => r.value === null ? h("span", { class: "sub" }, "unpriced") : money(r.value) },
+            { key: "value", label: "Value", num: true, tip: "What the whole stack is worth at market", render: (r) => r.value === null ? h("span", { class: "sub" }, r.ended_quantity >= r.quantity ? "ended" : "unpriced") : r.ended_quantity ? h("span", {}, money(r.value), h("span", { class: "sub" }, ` ${r.ended_quantity} ended`)) : money(r.value) },
             { key: "basis", label: "Basis", prio: 2, sortVal: (r) => r.basis || "z", render: (r) => basisPill(r.basis, r) }] : [])],
           inv, { id: "inv" + c.character_id, trust: !!w ? { cls: "wrap-col" } : false, sort: w ? { key: "value", asc: false } : null })));
   })));
@@ -8288,7 +8309,7 @@ route("myitems", "My Items", async () => {
           r.verdict === "auction" ? "Auction" : r.verdict === "disenchant" ? "Disenchant" : "Vendor") },
       { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
-      d.items, { id: "myitems", trust: true, sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." })),
+      d.items, { id: "myitems", trust: true, sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login and whenever they change, the bank when you open it and your auctions when you open the AH." })),
     h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of estimated demand (the estimate counts cancellations as sales, so it's optimistic)."));
 });
 
@@ -8342,7 +8363,7 @@ route("stockhealth", "Inventory Health", async () => {
         { key: "value_basis", label: "Valued at", render: (r) => r.value_basis === "AH" ? `AH ${dayLabel(r.price_day)}` : (r.value_basis || h("span", { class: "muted" }, "no price")) },
         { key: "sizing_per_day", label: "Sells/day (low)", num: true, render: (r) => rateCell(r.sizing_per_day, r) },
         { key: "days_of_cover_you", label: "Days of cover", num: true, sortVal: (r) => r.days_of_cover_you ?? -1, render: cover }],
-        d.items, { id: "health.cover", sort: { key: "value", asc: false }, limit: 200, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
+        d.items, { id: "health.cover", sort: { key: "value", asc: false }, limit: 200, empty: "Nothing recorded yet. The addon records bags at login and whenever they change, the bank when you open it and your auctions when you open the AH." }),
       xsTableCredits(d.items, d.credits)),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
@@ -8898,7 +8919,8 @@ function hubCard() {
     const pill = !st.enabled ? h("span", { class: "pill" }, "off")
       : stale ? h("span", { class: "pill warn", title: `The data repo's newest snapshots are ${repoAgeH.toFixed(1)} h old (its GitHub job runs late sometimes; Blizzard publishes every 1-10 h). Prices may be behind.` }, `data ${repoAgeH < 48 ? repoAgeH.toFixed(1) + " h" : Math.round(repoAgeH / 24) + " d"} old`)
       : last.state === "ok" ? h("span", { class: "pill ok" }, "working")
-      : last.state === "error" ? h("span", { class: "pill bad" }, "problem") : h("span", { class: "pill warn" }, "waiting");
+      : last.state === "error" ? h("span", { class: "pill bad" }, "problem")
+      : last.state === "skipped" ? h("span", { class: "pill" }, "standing by") : h("span", { class: "pill warn" }, "waiting");
     const act = async (payload, text) => {
       msg.textContent = text;
       try { const r = await post("/api/hub", payload); load(r.result); } catch (e) { msg.textContent = e.message; }
@@ -8908,7 +8930,8 @@ function hubCard() {
           last.items_updated ? ` · ${last.items_updated} item names` : "", last.remaining ? ` · ${last.remaining} more next check` : ""),
          (last.errors || []).length ? h("div", { class: "note" }, "Some files failed: " + last.errors.slice(0, 3).join("; ")) : null,
          (last.repo_errors || []).length ? h("div", { class: "note" }, "The data repo's last run reported: " + last.repo_errors.slice(0, 3).join("; ")) : null]
-      : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")] : [];
+      : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")]
+      : last.state === "skipped" ? [h("div", { class: "note" }, "Not in use now: ", last.skipped, " (checked ", age(last.at), ")")] : [];
     body.replaceChildren(
       stale ? h("div", { class: "note warn" }, `The shared data is ${age(last.manifest_at).replace(" ago", "")} old (over 2 h): the repo's last run is late. Prices on every page are from then; Check now looks again.`) : null,
       h("div", { class: "row gap-8 ai-c wrap" }, pill, input,

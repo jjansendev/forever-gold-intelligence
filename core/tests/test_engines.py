@@ -304,6 +304,30 @@ def test_vendor_flips_use_what_actually_sells_not_asking_prices(mk):
     assert c["profit_per_unit"] == int(400 * 0.95) - 100 and c["sold_per_day"] > 0 and c["profit_per_day"] > 0
 
 
+def test_vendor_flips_warn_on_the_oldest_listing_of_a_price_tie(mk):
+    """Equal cheapest prices: the listing that has sat unsold longest decides the age (owner decision 2026-12-17). Here
+    a 42 h old 400c listing is listed last in every snapshot (a higher obs_id than the fresh 400c ones, which the old
+    pick took: age 0, no warning); now the cheapest listing 'has sat unsold for 42h'."""
+    from goldintel.services import Services
+    CLOTH = 9_200_002
+    now = T0 + 10 * DAY_MS
+    svc = Services(mk.repo, lambda: now)
+    mk.repo.upsert_item(CLOTH, name="Cloth", quality=1, class_id=7, vendor_sell=5, source="addon", updated_at=T0)
+    mk.repo.add_vendor_price(2, "Supplier", CLOTH, 100, 1, False, T0, "addon")
+    mk.repo.commit()
+    for d in range(8):
+        t = now - (8 - d) * 6 * H
+        cloth = [{"id": 80000 + d * 10 + i, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 400, "time_left": "VERY_LONG"} for i in range(4)]
+        cloth += [{"id": 90000 + i, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 600, "time_left": "VERY_LONG"} for i in range(3)]
+        cloth.append({"id": 70001, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 400, "time_left": "VERY_LONG"})
+        mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": cloth}).encode(), market_id=MKT,
+                            observed_at=t, scope="all")
+        mk.h.rollup_day(MKT, str(CLOTH), epoch_day(t))
+    out = {v["item_id"]: v for v in svc.vendor_flips(MKT)}
+    c = out[CLOTH]
+    assert c["cheapest_age_h"] == 42.0 and "the cheapest listing has sat unsold for 42h" in c["warn"]
+
+
 def test_vendor_flip_skips_a_flooded_market(mk):
     from goldintel.services import Services
     CLOTH = 9_200_002

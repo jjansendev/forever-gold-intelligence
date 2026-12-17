@@ -538,13 +538,40 @@ class ItemsMixin(ServicesPart):
 
     def cheapest_listing_age_h(self, market_id: str, item_key: str, at: int) -> float | None:
         """How long the cheapest listing in the latest snapshot has been up unsold (by auction id)."""
-        r = self.repo.one("SELECT auction_ref FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at=? "
-                          "AND unit_buyout IS NOT NULL ORDER BY unit_buyout LIMIT 1", (market_id, item_key, at))
-        if not r or not r["auction_ref"]:
-            return None
-        first = self.repo.one("SELECT MIN(observed_at) t FROM auction_observation WHERE market_id=? AND item_key=? "
-                              "AND auction_ref=?", (market_id, item_key, r["auction_ref"]))
-        return round((at - first["t"]) / 3_600_000, 1) if first and first["t"] else None
+        return self.cheapest_listing_ages_h(market_id, {item_key: at})[item_key]
+
+    def cheapest_listing_ages_h(self, market_id: str, at_by_key: dict[str, int | None],
+                                chunk: int = 400) -> dict[str, float | None]:
+        """cheapest_listing_age_h for many items at once: two statements per 400 items, not two per item (a whole-house
+        build such as vendor_flips must not ask the index once per item). Among equal cheapest prices the oldest listing wins (owner decision 2026-12-17)."""
+        out: dict[str, float | None] = {k: None for k in at_by_key}
+        items = [(k, at) for k, at in at_by_key.items() if at is not None]     # no time: None, as before
+        for i in range(0, len(items), chunk):
+            ch = items[i:i + chunk]
+            vals = ",".join("(?,?)" for _ in ch)
+            flat = [x for kv in ch for x in (kv[0], int(kv[1]))]
+            refs = self.repo.query(
+                "SELECT v.column1 k, v.column2 t, (SELECT o.auction_ref FROM auction_observation o WHERE o.market_id=? "
+                "AND o.item_key=v.column1 AND o.observed_at=v.column2 AND o.auction_ref IS NOT NULL AND o.auction_ref<>'' "
+                "AND o.unit_buyout=(SELECT MIN(m.unit_buyout) FROM auction_observation m WHERE m.market_id=? "
+                "AND m.item_key=v.column1 AND m.observed_at=v.column2) "
+                # oldest listing wins a price tie (earliest first sighting), then obs_id: owner decision 2026-12-17
+                "ORDER BY (SELECT MIN(f.observed_at) FROM auction_observation f WHERE f.market_id=? "
+                "AND f.item_key=o.item_key AND f.auction_ref=o.auction_ref), o.obs_id LIMIT 1) ref "
+                f"FROM (VALUES {vals}) v", (market_id, market_id, market_id, *flat))
+            found = [(r["k"], r["t"], r["ref"]) for r in refs if r["ref"]]
+            if not found:
+                continue
+            vals = ",".join("(?,?)" for _ in found)
+            firsts = self.repo.query(
+                "SELECT v.column1 k, (SELECT MIN(o.observed_at) FROM auction_observation o WHERE o.market_id=? "
+                f"AND o.item_key=v.column1 AND o.auction_ref=v.column2) t FROM (VALUES {vals}) v",
+                (market_id, *[x for f in found for x in (f[0], f[2])]))
+            first = {r["k"]: r["t"] for r in firsts}
+            for k, t, _ in found:
+                if first.get(k):
+                    out[k] = round((t - first[k]) / 3_600_000, 1)
+        return out
 
     def item_sales(self, market_id: str, item_key: str, days: int = 30) -> dict:
         from ..market.calibration import item_sales

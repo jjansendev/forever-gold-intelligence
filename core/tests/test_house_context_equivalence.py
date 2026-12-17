@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from make_sample_db import build  # noqa: E402
 
 from goldintel import services as S  # noqa: E402
-from goldintel.db.repository import SQLiteRepository, now_ms  # noqa: E402
+from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.flipping import engine as fengine, scorecard  # noqa: E402
 from goldintel.market import analysis, impact, prefetch  # noqa: E402
 
@@ -36,10 +36,33 @@ def _insert(repo, batch, source, market, key, ref, qty, unit, at):
                       (batch, source, market, key, int(key.split("|")[0]), ref, qty, unit, 1, at, 0.9))
 
 
+PINNED = 1_797_422_400_000        # 2026-12-16 12:00 UTC: the clock of the module's database (never the wall clock)
+
+
+def _make_sample(path: str, now: int) -> str:
+    """The sample database as of `now`: time.time is pinned while it is built and the clock is NOW[0] = now afterwards
+    (what survives the import is relative to the UTC day, so the data depends on the time of day: pin it)."""
+    mp = pytest.MonkeyPatch()
+    mp.setattr("time.time", lambda: now / 1000)
+    try:
+        return _build_sample(path, now)
+    finally:
+        mp.undo()
+
+
 @pytest.fixture(scope="module")
 def sample(tmp_path_factory):
-    p = build(str(tmp_path_factory.mktemp("hc") / "sample.db"))
-    NOW[0] = now_ms()
+    mp = pytest.MonkeyPatch()
+    mp.setattr("time.time", lambda: PINNED / 1000)      # the code under test reads the same clock as NOW[0]
+    try:
+        yield _build_sample(str(tmp_path_factory.mktemp("hc") / "sample.db"), PINNED)
+    finally:
+        mp.undo()
+
+
+def _build_sample(path: str, now: int) -> str:
+    p = build(path)
+    NOW[0] = now
     repo = SQLiteRepository(p)
     b = repo.one("SELECT batch_id, source, observed_at FROM ingest_batch WHERE market_id=? ORDER BY observed_at DESC "
                  "LIMIT 1", (HORDE,))
@@ -215,9 +238,9 @@ def test_scan_churn_in_bulk_equals_one_read_per_item(sample):
                 assert any(v and v["units_per_day"] for v in bulk.values())     # the churn path was reached
 
 
-def test_a_whole_house_build_has_no_query_per_item(sample):
-    """Flipping on the Horde house inside the context: none of the per-item queries the production log repeated."""
-    repo = SQLiteRepository(sample)
+def _per_item_queries(path: str) -> tuple[list[str], list[str]]:
+    """The statements of a whole-house build inside the context: (per-item reads of auction_observation, all)."""
+    repo = SQLiteRepository(path)
     svc = S.Services(repo, clock=lambda: NOW[0])
     seen: list[str] = []
 
@@ -230,13 +253,109 @@ def test_a_whole_house_build_has_no_query_per_item(sample):
             fengine.check_alerts(repo, svc.h, NOW[0], record=False)
         finally:
             repo.conn.set_trace_callback(None)
-    _with_context(True, run)
+    def no_single(*a, **k):
+        raise AssertionError("cheapest_listing_age_h called per item in a whole-house build")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(S.Services, "cheapest_listing_age_h", no_single)
+    try:
+        _with_context(True, run)
+    finally:
+        mp.undo()
+    repo.close()
     import re
     # the trace shows statements with their values filled in: a per-item read has item_key='<key>'
-    per_item = [q for q in seen if re.search(r"\bitem_key\s*=\s*'", q) and "auction_observation" in q]
-    # at most the few keys outside the time window (last seen days ago) still ask the index
-    assert len(per_item) <= 6, per_item[:10]
+    return [q for q in seen if re.search(r"\bitem_key\s*=\s*'", q) and "auction_observation" in q], seen
+
+
+def test_a_whole_house_build_has_no_query_per_item(sample):
+    """Flipping on the Horde house inside the context: none of the per-item queries the production log repeated."""
+    per_item, seen = _per_item_queries(sample)
+    assert len(per_item) == 0, per_item[:10]
     assert not [q for q in seen if "SELECT batch_id, quantity, unit_buyout, listing_count" in q]
+
+
+@pytest.mark.parametrize("hour", [0.5, 2.0, 3.0, 4.0, 13.0])
+def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, hour):
+    """The sample's rows are relative to the UTC day, so which items survive vendor_flips' tests depends on the hour: at
+    02:00-04:00 UTC a fourth item did, and cheapest_listing_age_h asked the index twice for each (8 > 6, KI-27). The
+    stuck-listing ages are read for all candidates at once: no per-item read of auction_observation at any hour."""
+    now = PINNED // DAY * DAY + int(hour * HOUR)
+    was = NOW[0]
+    try:
+        path = _make_sample(str(tmp_path / "sample.db"), now)
+        mp = pytest.MonkeyPatch()
+        mp.setattr("time.time", lambda: now / 1000)
+        try:
+            per_item, seen = _per_item_queries(path)
+        finally:
+            mp.undo()
+    finally:
+        NOW[0] = was
+    assert not [q for q in per_item if "SELECT auction_ref FROM auction_observation" in q
+                or "SELECT MIN(observed_at) t FROM auction_observation" in q], per_item[:10]
+    assert len(per_item) == 0, per_item[:10]
+
+
+def _legacy_age(repo, market, k, at):
+    """cheapest_listing_age_h exactly as in 63a53f3: two statements per item, no tie-break."""
+    r = repo.one("SELECT auction_ref FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at=? "
+                 "AND unit_buyout IS NOT NULL ORDER BY unit_buyout LIMIT 1", (market, k, at))
+    if not r or not r["auction_ref"]:
+        return None
+    first = repo.one("SELECT MIN(observed_at) t FROM auction_observation WHERE market_id=? AND item_key=? "
+                     "AND auction_ref=?", (market, k, r["auction_ref"]))
+    return round((at - first["t"]) / 3_600_000, 1) if first and first["t"] else None
+
+
+def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample, tmp_path):
+    import shutil
+    shutil.copy(sample, tmp_path / "copy.db")              # the module's database stays as the other tests expect it
+    repo = SQLiteRepository(str(tmp_path / "copy.db"))
+    svc = S.Services(repo, clock=lambda: NOW[0])
+    at = NOW[0] - 2 * HOUR
+    old = {}
+    for n, t in enumerate((at - 48 * HOUR, at - 30 * HOUR, at - 5 * HOUR, at)):        # (batch_id, auction_ref) is unique: a batch per time
+        old[t] = {"batch_id": repo.conn.execute(
+            "INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at, complete, scope, "
+            "status, note) VALUES ('addon', ?, ?, ?, ?, 1, 'all', 'ok', 'test ages')", (f"ages-{n}", HORDE, t, t)).lastrowid,
+            "source": "addon"}
+    # a tie on the cheapest price whose obs_id order and text order of auction_ref disagree ('bz:99999' sorts after
+    # 'bz:100000' as text but is inserted first), the 99999 listing first seen 48 h before
+    _insert(repo, old[at - 48 * HOUR]["batch_id"], "addon", HORDE, "9100001", "bz:99999", 1, 500, at - 48 * HOUR)
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100001", "bz:99999", 1, 500, at)
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100001", "bz:100000", 1, 500, at)
+    # a second tie where the NEWER listing has the lower obs_id (the old pick: 0.0 h); the older one, first seen 30 h earlier, wins now
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100002", "t2-new", 1, 600, at)
+    _insert(repo, old[at - 30 * HOUR]["batch_id"], "addon", HORDE, "9100002", "t2-old", 1, 600, at - 30 * HOUR)
+    _insert(repo, old[at]["batch_id"], "addon", HORDE, "9100002", "t2-old", 1, 600, at)
+    # many keys, to cross chunk boundaries: each with a listing seen twice
+    for n in range(1000):
+        k = f"91{n + 10:05d}"
+        for t in (at - 5 * HOUR, at):
+            _insert(repo, old[t]["batch_id"], "addon", HORDE, k, f"bz:{n}", 1, 700 + n % 7, t)
+    repo.commit()
+    ats = {r["item_key"]: r["t"] for r in repo.query(
+        "SELECT item_key, MAX(observed_at) t FROM auction_observation WHERE market_id=? GROUP BY item_key", (HORDE,))}
+    ats["9999999"] = NOW[0]                                # nothing listed: None
+    ats["9000001"] = None                                  # no time: None (the old contract)
+    want = {k: (_legacy_age(repo, HORDE, k, t) if t is not None else None) for k, t in ats.items()}
+    tied = {r["item_key"] for r in repo.query(
+        "SELECT o.item_key FROM auction_observation o WHERE o.market_id=? AND o.unit_buyout IS NOT NULL "
+        "AND o.unit_buyout=(SELECT MIN(m.unit_buyout) FROM auction_observation m WHERE m.market_id=o.market_id "
+        "AND m.item_key=o.item_key AND m.observed_at=o.observed_at) GROUP BY o.item_key, o.observed_at HAVING COUNT(*)>1", (HORDE,))}
+    assert {"9100001", "9100002"} <= tied
+    # the two ties: old pick (63a53f3, lowest obs_id) vs the rule now (oldest listing wins)
+    assert (want["9100001"], want["9100002"]) == (48.0, 0.0)
+    expect = {**want, "9100001": 48.0, "9100002": 30.0}
+    assert want["9999999"] is None and want["9000001"] is None and len(ats) > 1000
+    assert sum(v is not None for v in want.values()) > 1000
+    for chunk in (400, 7):
+        got = svc.cheapest_listing_ages_h(HORDE, ats, chunk=chunk)
+        assert {k: v for k, v in got.items() if k not in tied} == {k: v for k, v in want.items() if k not in tied}
+        assert {k: got[k] for k in tied} == {k: expect[k] for k in tied}
+    assert all(svc.cheapest_listing_age_h(HORDE, k, t) == expect[k] for k, t in list(ats.items())[:50] + [("9100002", ats["9100002"])])
+    assert svc.cheapest_listing_ages_h(HORDE, {}) == {}
+    repo.close()
 
 
 @pytest.mark.parametrize("page", [1, 3, 7, 50_000])

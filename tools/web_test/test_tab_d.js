@@ -150,6 +150,58 @@ test("Characters: a profession seen at a placeholder time reads unknown", async 
   assert.ok(!/20\d\d\d d ago/.test(c.text(p)), c.text(p).slice(0, 300));
 });
 
+// ── SPEC-1 W1: inventory read age and the incomplete net worth ────────────────
+const WORTH_ACCT = (over = {}) => ({ gold: 5000000, gold_known: 1, characters: 1, net_worth: 6000000, stock_value: 1000000, by_basis: {}, basis_labels: {}, note: "n", market_id: M, unpriced_types: 0, ...over });
+const WORTH_CHAR = (w) => ({ character_id: 1, name: "Bagless", level: 60, professions: [], inventory: [], known_recipes: 0, sessions: 0, income_30d: 0, gold: 5000000, gold_observed_at: Date.now(), worth: { stock_value: 0, net_worth: 5000000, gold_known: true, by_basis: {}, unpriced_rows: 0, ...w } });
+test("Characters: read age per location, never read, incomplete with its basis (SPEC-1 W1)", async () => {
+  const c = fresh();
+  const two = Date.now() - 2 * 3600000;
+  c.on("GET", "/api/characters/worth", () => ({ json: { characters: [WORTH_CHAR({ locations: { bags: { read_at: two }, bank: { read_at: null } }, net_worth_complete: false, net_worth_basis: "not counted: bank never read" })],
+    account: WORTH_ACCT({ net_worth_complete: false, net_worth_basis: "not counted: bank never read on 1 character(s)", bags_unread: 0, bank_unread: 1, oldest_read: { location: "bags", read_at: two, character: "Bagless" } }) } }));
+  const t = c.text(await page(c, "characters"));
+  assert.match(t, /Bags read 2\.0 h ago/);
+  assert.match(t, /Bank never read: open the bank, then save/);
+  assert.match(t, /Net worth \(incomplete\)/);
+  assert.match(t, /Not counted: bank never read on 1 character\(s\)/);
+  assert.match(t, /Not counted: bank never read/, "per character too");
+  assert.match(t, /Oldest record: bags, 2\.0 h ago\s*\(\s*Bagless\s*\)/);
+  const c2 = fresh();
+  c2.on("GET", "/api/characters/worth", () => ({ json: { characters: [WORTH_CHAR({ locations: { bags: { read_at: null }, bank: { read_at: two } } })], account: WORTH_ACCT() } }));
+  const bags = c2.text(await page(c2, "characters"));
+  assert.match(bags, /Bags never read: update the addon, log in, then save/);
+  assert.match(bags, /Bank read 2\.0 h ago/);
+  assert.ok(!/incomplete|not counted/i.test(bags), "complete: no incomplete label");
+});
+test("Characters: an older app's payload (no new fields) says nothing about reads and shows no incomplete", async () => {
+  const c = fresh();
+  c.on("GET", "/api/characters/worth", () => ({ json: { characters: [WORTH_CHAR({})], account: WORTH_ACCT() } }));
+  const t = c.text(await page(c, "characters"));
+  assert.ok(!/never read|Bags read|Bank read|incomplete|not counted/i.test(t), t.slice(0, 400));
+  assert.match(t, /Net worth/);
+});
+test("Desk strip: net worth tip and a visible note say incomplete; legacy account does not", () => {
+  const c = fresh();
+  const f = (acct) => c.deskFigures({ worth: { account: acct }, portfolio: null, auctions: null, cart: null, ledger: null }).find((x) => x.key === "total");
+  const lb = f({ gold: 1, gold_known: 1, net_worth: 5, net_worth_complete: false, net_worth_basis: "not counted: bags never read on 2 character(s)" });
+  assert.match(lb.tip, /Not counted: bags never read on 2 character\(s\)/);
+  assert.strictEqual(lb.note, "incomplete");
+  const old = f({ gold: 1, gold_known: 1, net_worth: 5 });
+  assert.ok(!/incomplete|not counted/i.test(old.tip) && !old.note);
+  assert.ok(!/incomplete|not counted/i.test(f({ gold: 1, gold_known: 1, net_worth: 5, net_worth_complete: true }).tip));
+});
+
+// ── The data repo while another price source is in charge ─────────────────────
+test("Shared data repo: skipped shows as standing by with the reason, not as a problem", async () => {
+  const c = fresh();
+  c.on("GET", "/api/hub", () => ({ json: { repo: "o/r", default_repo: "o/r", enabled: true, last: { state: "skipped", skipped: "market prices come from Umbral Market (market.source = umbral)", at: Date.now() } } }));
+  const el = mount(c, c.run("hubCard")());
+  await c.flush(40);
+  const t = c.text(el);
+  assert.match(t, /standing by/);
+  assert.match(t, /Not in use now: market prices come from Umbral Market/);
+  assert.ok(!/problem|undefined/.test(t), t.slice(0, 300));
+});
+
 // ── TAB-APPB-013: Swing "Beat naive by" sorts by what it shows ──────────────────
 test("Swing: Beat naive by sorts by the shown percent", async () => {
   const c = fresh();

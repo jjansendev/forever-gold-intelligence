@@ -14,6 +14,7 @@
 | `/gi start`, `/gi stop` | start or stop a farming session |
 | `/gi save` | save data for Gold Intel now (reloads the UI) |
 | `/gi quick` | the next quick-scan search (one per press) |
+| `/gi scan` | read your bags now, and the bank if it is open, then offer to save (also "Scan inventory" on the Farm tab) |
 | `/gi selljunk` | sell up to 10 grey items at an open merchant |
 | `/gi size` | how big the saved data is |
 | `/gi cart clear` | empty the cart (asks first; the app's cart loses the same lines with your next save) |
@@ -25,7 +26,7 @@
 | Gold and every change, with context (vendor, AH, mail, loot, quest, trainer, repair, trade) | `PLAYER_MONEY` | `GetMoney` |
 | Professions and skill | login, `SKILL_LINES_CHANGED` | `GetProfessions` + `GetProfessionInfo`; `C_TradeSkillUI.GetAllProfessionTradeSkillLines` + `GetProfessionInfoBySkillLineID` for First Aid and other secondaries |
 | Known recipes with **exact reagents and quantities** | when you open a profession window | `C_TradeSkillUI.GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic` |
-| Bags (login/logout, incl. the reagent bag where the client has one); bank (when opened, and again when its slots change while open) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
+| Bags (at login and when they change, incl. the reagent bag where the client has one); bank (when opened, and again when its slots change while open) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
 | AH scan | **only when you press** the AH's Gold Intel scan button or Start full scan | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
