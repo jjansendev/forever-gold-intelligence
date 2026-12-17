@@ -3,6 +3,8 @@ measured weights and share, with the defaults kept until there are enough sample
 own-house Blizzard sync decision (sources/own_sync.py) with the network mocked."""
 import json
 
+import pytest
+
 from goldintel.companion.datafile import to_lua
 from goldintel.companion.importer import import_export
 from goldintel.db.repository import SQLiteRepository
@@ -20,6 +22,14 @@ T_S = 1_795_600_000
 T = T_S * 1000
 HORDE = "forever.us.pvp.horde"
 NEUTRAL = "forever.us.pvp.neutral"
+
+
+@pytest.fixture(autouse=True)
+def _pinned_calibration_clock(monkeypatch):
+    """The importer calibrates with the real clock; the fixtures date everything from T_S, so the look-back
+    windows (EVIDENCE_DAYS, LATE_LOOKBACK_MS) would slide out from under them as real time passes."""
+    from goldintel.companion import importer
+    monkeypatch.setattr(importer, "_calibrate", lambda repo: cal.refresh(repo, T + 12 * H))
 
 
 def _sv(t_s, owned, mail=None):
@@ -486,3 +496,22 @@ def test_relinked_mail_drops_out_of_history_matches():
     assert _track(repo, 501)["mail_id"] == mid
     assert hm.totals(repo)["matched"] == 0 and hm.totals(repo)["superseded"] == 1
     assert hm.band_counts(repo)["early_near"]["sold"] == 0
+
+
+def test_late_lookback_is_31_days():
+    assert cal.LATE_LOOKBACK_MS == 31 * 86_400_000
+
+
+def test_late_mail_for_a_track_30_and_a_half_days_old_links():
+    repo, seen = _addon_sold_with_mail()
+    cal.match_outcomes(repo, seen + 30 * 86_400_000 + 12 * H)
+    assert _track(repo, 501)["outcome_source"] == "mail"
+
+
+def test_late_lookback_counts_from_last_seen_not_first_seen():
+    repo, seen = _addon_sold_with_mail()
+    now = seen + 30 * 86_400_000
+    # posted 32 days ago, seen active until 30 days ago (2 days later), then seen sold: first_seen is out of range
+    repo.conn.execute("UPDATE own_auction_track SET first_seen=? WHERE auction_id=501", (now - 32 * 86_400_000,))
+    cal.match_outcomes(repo, now)
+    assert _track(repo, 501)["outcome_source"] == "mail"
