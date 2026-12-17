@@ -282,9 +282,20 @@ def test_own_sync_skips_a_house_matched_in_another_region():
 
 
 # ── KI-25: a sale mail read after the addon already saw the auction sold ─────────────────────────
-def _sale(t_s, gross=2000):
-    return {"sales": [{"t": t_s, "id": 2589, "name": "Linen Cloth", "qty": 20, "gross": gross, "cut": 100,
-                       "net": gross - 100, "house": "Horde Auction House"}]}
+def _sale(t_s, gross=2000, qty=20, house="Horde Auction House", more=()):
+    def one(t, g):
+        r = {"t": t, "id": 2589, "name": "Linen Cloth", "qty": qty, "gross": g, "cut": 100, "net": g - 100}
+        if house:
+            r["house"] = house
+        return r
+    return {"sales": [one(t_s, gross), *(one(t, g) for t, g in more)]}
+
+
+def _import(repo, t_s, owned, mail=None):
+    """import_export that fails the test when the post-import calibration was skipped (the importer
+    swallows errors there as a warning)."""
+    rep = import_export(repo, _sv(t_s, owned, mail))
+    assert not [w for w in rep.warnings if "calibration" in w], rep.warnings
 
 
 def _track(repo, aid):
@@ -329,19 +340,80 @@ def test_late_sale_mail_exact_price_breaks_the_tie():
 
 def test_late_sale_mail_already_used_is_not_reused():
     repo = SQLiteRepository()
-    import_export(repo, _sv(T_S, ["2589,20,2000,1,0,407"]))
-    import_export(repo, _sv(T_S + 2 * 3600, [], _sale(T_S + 3600)))
-    first = _track(repo, 407)["mail_id"]
-    import_export(repo, _sv(T_S + 3 * 3600, ["2589,20,2000,1,0,408"]))      # a second sold auction, no mail of its own
+    _import(repo, T_S, ["2589,20,2000,1,0,407", "2589,20,2000,0,7200,408"])     # sold (addon) + still open
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3600))                      # the open track takes the mail
+    assert _track(repo, 408)["outcome_source"] == "mail"
+    first = _track(repo, 408)["mail_id"]
+    cal.refresh(repo, T + 3 * H)                       # the mail is used: not offered to 407 (would be UNIQUE)
     cal.refresh(repo, T + 4 * H)
-    assert _track(repo, 407)["mail_id"] == first
-    r = _track(repo, 408)
+    assert _track(repo, 408)["mail_id"] == first
+    r = _track(repo, 407)
     assert (r["outcome_source"], r["mail_id"]) == ("addon", None)
 
 
 def test_late_sale_mail_goes_to_the_open_track_first():
     repo = SQLiteRepository()
-    import_export(repo, _sv(T_S, ["2589,20,2000,1,0,409", f"2589,20,2000,0,{2 * 3600},410"]))
-    import_export(repo, _sv(T_S + 2 * 3600, [], _sale(T_S + 3600)))
+    _import(repo, T_S, ["2589,20,2000,1,0,409", "2589,20,2000,0,7200,410"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3600))
     assert _track(repo, 410)["outcome_source"] == "mail" and _track(repo, 410)["outcome"] == "sold"
     assert _track(repo, 409)["outcome_source"] == "addon"
+
+
+def test_late_sale_one_track_two_identical_mails_stays_unlinked():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,411"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3000, more=[(T_S + 3600, 2000)]))
+    assert repo.one("SELECT COUNT(*) n FROM auction_mail WHERE kind='sale'")["n"] == 2
+    assert _track(repo, 411)["outcome_source"] == "addon"
+
+
+def test_late_sale_one_track_two_mails_exact_price_links():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,412"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3000, gross=1900, more=[(T_S + 3600, 2000)]))
+    r = _track(repo, 412)
+    assert (r["outcome_source"], r["outcome_at"]) == ("mail", T + 3600_000)
+    assert repo.one("SELECT gross FROM auction_mail WHERE mail_id=?", (r["mail_id"],))["gross"] == 2000
+
+
+def test_late_sale_mail_found_although_a_newer_open_track_exists():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,413"])
+    _import(repo, T_S + 10 * 3600, [f"2589,10,3000,0,{3600 * 5},414"], _sale(T_S + 3600))   # open one is 10 h newer
+    assert _track(repo, 413)["outcome_source"] == "mail"
+
+
+def test_late_sale_mail_from_another_market_is_not_linked():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,415"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3600, house="Neutral Auction House"))
+    m = repo.one("SELECT market_id FROM auction_mail WHERE kind='sale'")["market_id"]
+    assert m and m != repo.one("SELECT market_id FROM own_auction_track WHERE auction_id=415")["market_id"]
+    assert _track(repo, 415)["outcome_source"] == "addon"
+
+
+def test_late_sale_mail_without_a_market_links():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,416"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3600, house=None))
+    assert repo.one("SELECT market_id FROM auction_mail WHERE kind='sale'")["market_id"] is None
+    assert _track(repo, 416)["outcome_source"] == "mail"
+
+
+def test_late_sale_part_stack_mail_is_not_linked():
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,417"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + 3600, qty=10, gross=1000))
+    assert _track(repo, 417)["outcome_source"] == "addon"
+
+
+def test_late_sale_mail_window_edge():
+    edge = 75 * 60                                   # last_seen + SALE_MAIL_DELAY (65 min) + SLACK (10 min)
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,418"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + edge))
+    assert _track(repo, 418)["outcome_source"] == "mail"
+    repo = SQLiteRepository()
+    _import(repo, T_S, ["2589,20,2000,1,0,419"])
+    _import(repo, T_S + 2 * 3600, [], _sale(T_S + edge + 1))
+    assert _track(repo, 419)["outcome_source"] == "addon"

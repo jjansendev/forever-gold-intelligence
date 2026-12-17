@@ -6,7 +6,9 @@ The addon (0.10.7+) records your auctions with their auction ids every time an a
 
   outcome   from your mail: the sale, expiry or cancellation mail for the same character, item and
             stack size in the time the auction could have ended (sale money arrives ~1 h after the
-            sale); or "sold" when the addon saw it sold with the money waiting in the mailbox
+            sale); or "sold" when the addon saw it sold with the money waiting in the mailbox. A sale
+            mail read after that (KI-25) is still linked to such an auction, which then takes the
+            mail's time (outcome_source 'mail')
   evidence  the Blizzard snapshots carry the same id (bz:<auction id>): the last snapshot it was in,
             its time-left bucket and price against the cheapest listing there, and the next
             snapshot without it. The classifier's verdict for it (market/lifecycle.py rules):
@@ -271,7 +273,9 @@ def _late_sale_links(tracks: list[dict], mails: list[dict], now: int) -> list[tu
 
 def match_outcomes(repo: SQLiteRepository, now: int) -> int:
     """Link tracked auctions without an outcome to their sale / expiry / cancellation mail
-    (one mail per auction; the closest fits are taken first)."""
+    (one mail per auction; the closest fits are taken first). A second pass offers the sale mails left
+    over to auctions the addon saw sold earlier (outcome_source 'addon', no mail): a unique fit makes
+    the mail the outcome source and re-dates the sale to the mail time (KI-25)."""
     open_ = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome IS NULL")]
     # seen sold by the addon in an earlier run, its sale mail not linked yet (KI-25)
     late = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome='sold' "
