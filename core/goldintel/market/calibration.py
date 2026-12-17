@@ -42,6 +42,9 @@ MIN_SHARE_LISTED_H = 24.0        # hours you had it listed
 SHARE_CLAMP = (0.02, 0.9)
 SHARE_WINDOW_DAYS = 14
 SALE_MAIL_DELAY_MS = 65 * 60_000  # sale money arrives about an hour after the sale
+# in-game mail is kept at most 30 days, so a sale mail for an addon-sold auction older than this can no
+# longer arrive (KI-26): such tracks keep the addon's time and stop widening the mail look-back
+LATE_LOOKBACK_MS = 31 * 86_400_000
 SLACK_MS = 10 * 60_000            # mail times are +-1 min; saves are minutes apart
 EXPIRY_TOL_MS = 45 * 60_000       # an expiry mail must arrive this close to the auction's end
 DURATIONS_S = tuple(h * 3600 for h in (2, 8, 12, 24, 48))   # both C-01 outcomes (2/8/24 h or 12/24/48 h)
@@ -277,9 +280,10 @@ def match_outcomes(repo: SQLiteRepository, now: int) -> int:
     over to auctions the addon saw sold earlier (outcome_source 'addon', no mail): a unique fit makes
     the mail the outcome source and re-dates the sale to the mail time (KI-25)."""
     open_ = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome IS NULL")]
-    # seen sold by the addon in an earlier run, its sale mail not linked yet (KI-25)
+    # seen sold by the addon in an earlier run, its sale mail not linked yet (KI-25), within the mail's life (KI-26)
     late = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome='sold' "
-                                        "AND outcome_source='addon' AND mail_id IS NULL")]
+                                        "AND outcome_source='addon' AND mail_id IS NULL AND last_seen>=?",
+                                        (now - LATE_LOOKBACK_MS,))]
     if not open_ and not late:
         return 0
     since = min(a["first_seen"] for a in open_ + late) - SLACK_MS
