@@ -580,7 +580,7 @@ local ACTIONS = {
   Farm = function()
     local s = ns.session
     return s and "Stop session" or "Start session", true, function() if ns.session then ns.stopSession() else ns.startSession() end end,
-      nil, nil, nil,
+      "Scan inventory", true, function() ns.scanInventory() end,
       s and ("Farming in " .. (s.zone or "?") .. ": loot and coin are counted as you go.") or "Start a session, then farm: loot appears here with what it's worth."
   end,
   Route = function()

@@ -29,6 +29,13 @@ DEFAULTS = {"enabled": True, "mac": True, "discord": False, "min_profit": 10_000
 MAX_AUCTION_MS = 48 * 3_600_000     # longest auction duration: an auction seen longer ago than this has ended
 
 
+def auction_ends(seen_at: int | None, time_left_s: int | None) -> int:
+    """When an auction of yours ends (GB-170): seen_at + its time left, capped at the longest duration; an
+    unrecorded time left (0/None) counts as the longest."""
+    left = time_left_s * 1000 if time_left_s else MAX_AUCTION_MS
+    return (seen_at or 0) + min(max(0, left), MAX_AUCTION_MS)
+
+
 def settings(repo) -> dict:
     return {**DEFAULTS, **(repo.get_setting("alerts") or {})}
 

@@ -234,6 +234,8 @@ SlashCmdList.GOLDINTEL = function(msg)
     ns.ah.toggle()
   elseif cmd == "quick" then
     if ns.scan.ahOpen then ns.ah.quickStart() else ns.print("Open the Auction House first.") end
+  elseif cmd == "scan" then
+    ns.scanInventory()
   elseif cmd == "reset" then
     ns.resetUI()
   elseif cmd == "errors" then

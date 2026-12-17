@@ -57,7 +57,7 @@ class stand_ins:
 # missing here only costs a rebuild, never a wrong answer.
 _VOLATILE = ("addon_data", "autowatch", "last_", "db.", "sv_", "own_sync.", "hub.", "app_update", "alerts.",
              "guides.", "backup.", "ingest_log.", "advisor.", "cart", "craft_plan", "route.", "remote", "rollup_pending",
-             "raw.changed_at", "own_auction.seen", "inventory.seen", "attribution.", "prebuild.",
+             "raw.changed_at", "own_auction.seen", "inventory.seen", "inventory.read", "attribution.", "prebuild.",
              "visits.", "xsales.")   # xsales.: third-party sales download status (sources/external_sales.py); visits.dashboard: when you looked (services/missed.record_visit), not an input
 # The tables your own data (addon imports, the dashboard, the shared feeds) lives in: their row count and highest
 # rowid are part of the stamp. Price data (observations, daily prices, demand) is covered by data_key.
