@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from make_sample_db import build  # noqa: E402
 
 from goldintel import services as S  # noqa: E402
-from goldintel.db.repository import SQLiteRepository, now_ms  # noqa: E402
+from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.flipping import engine as fengine, scorecard  # noqa: E402
 from goldintel.market import analysis, impact, prefetch  # noqa: E402
 
@@ -36,10 +36,33 @@ def _insert(repo, batch, source, market, key, ref, qty, unit, at):
                       (batch, source, market, key, int(key.split("|")[0]), ref, qty, unit, 1, at, 0.9))
 
 
+PINNED = 1_797_422_400_000        # 2026-12-16 12:00 UTC: the clock of the module's database (never the wall clock)
+
+
+def _make_sample(path: str, now: int) -> str:
+    """The sample database as of `now`: time.time is pinned while it is built and the clock is NOW[0] = now afterwards
+    (what survives the import is relative to the UTC day, so the data depends on the time of day: pin it)."""
+    mp = pytest.MonkeyPatch()
+    mp.setattr("time.time", lambda: now / 1000)
+    try:
+        return _build_sample(path, now)
+    finally:
+        mp.undo()
+
+
 @pytest.fixture(scope="module")
 def sample(tmp_path_factory):
-    p = build(str(tmp_path_factory.mktemp("hc") / "sample.db"))
-    NOW[0] = now_ms()
+    mp = pytest.MonkeyPatch()
+    mp.setattr("time.time", lambda: PINNED / 1000)      # the code under test reads the same clock as NOW[0]
+    try:
+        yield _build_sample(str(tmp_path_factory.mktemp("hc") / "sample.db"), PINNED)
+    finally:
+        mp.undo()
+
+
+def _build_sample(path: str, now: int) -> str:
+    p = build(path)
+    NOW[0] = now
     repo = SQLiteRepository(p)
     b = repo.one("SELECT batch_id, source, observed_at FROM ingest_batch WHERE market_id=? ORDER BY observed_at DESC "
                  "LIMIT 1", (HORDE,))
@@ -215,9 +238,9 @@ def test_scan_churn_in_bulk_equals_one_read_per_item(sample):
                 assert any(v and v["units_per_day"] for v in bulk.values())     # the churn path was reached
 
 
-def test_a_whole_house_build_has_no_query_per_item(sample):
-    """Flipping on the Horde house inside the context: none of the per-item queries the production log repeated."""
-    repo = SQLiteRepository(sample)
+def _per_item_queries(path: str) -> tuple[list[str], list[str]]:
+    """The statements of a whole-house build inside the context: (per-item reads of auction_observation, all)."""
+    repo = SQLiteRepository(path)
     svc = S.Services(repo, clock=lambda: NOW[0])
     seen: list[str] = []
 
@@ -231,12 +254,62 @@ def test_a_whole_house_build_has_no_query_per_item(sample):
         finally:
             repo.conn.set_trace_callback(None)
     _with_context(True, run)
+    repo.close()
     import re
     # the trace shows statements with their values filled in: a per-item read has item_key='<key>'
-    per_item = [q for q in seen if re.search(r"\bitem_key\s*=\s*'", q) and "auction_observation" in q]
+    return [q for q in seen if re.search(r"\bitem_key\s*=\s*'", q) and "auction_observation" in q], seen
+
+
+def test_a_whole_house_build_has_no_query_per_item(sample):
+    """Flipping on the Horde house inside the context: none of the per-item queries the production log repeated."""
+    per_item, seen = _per_item_queries(sample)
     # at most the few keys outside the time window (last seen days ago) still ask the index
     assert len(per_item) <= 6, per_item[:10]
     assert not [q for q in seen if "SELECT batch_id, quantity, unit_buyout, listing_count" in q]
+
+
+@pytest.mark.parametrize("hour", [0.5, 2.0, 3.0, 4.0, 13.0])
+def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, hour):
+    """The sample's rows are relative to the UTC day, so which items survive vendor_flips' tests depends on the hour: at
+    02:00-04:00 UTC a fourth item did, and cheapest_listing_age_h asked the index twice for each (8 > 6, KI-27). The
+    stuck-listing ages are read for all candidates at once: no per-item read of auction_observation at any hour."""
+    now = PINNED // DAY * DAY + int(hour * HOUR)
+    was = NOW[0]
+    try:
+        path = _make_sample(str(tmp_path / "sample.db"), now)
+        mp = pytest.MonkeyPatch()
+        mp.setattr("time.time", lambda: now / 1000)
+        try:
+            per_item, seen = _per_item_queries(path)
+        finally:
+            mp.undo()
+    finally:
+        NOW[0] = was
+    assert not [q for q in per_item if "SELECT auction_ref FROM auction_observation" in q
+                or "SELECT MIN(observed_at) t FROM auction_observation" in q], per_item[:10]
+    assert len(per_item) <= 6, per_item[:10]
+
+
+def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample):
+    repo = SQLiteRepository(sample)
+    svc = S.Services(repo, clock=lambda: NOW[0])
+    ats = {r["item_key"]: r["t"] for r in repo.query(
+        "SELECT item_key, MAX(observed_at) t FROM auction_observation WHERE market_id=? GROUP BY item_key", (HORDE,))}
+    ats["9999999"] = NOW[0]                                # nothing listed: None
+
+    def reference(k, at):                                  # the original two statements per item
+        r = repo.one("SELECT auction_ref FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at=? "
+                     "AND unit_buyout IS NOT NULL ORDER BY unit_buyout, auction_ref LIMIT 1", (HORDE, k, at))
+        if not r or not r["auction_ref"]:
+            return None
+        f = repo.one("SELECT MIN(observed_at) t FROM auction_observation WHERE market_id=? AND item_key=? "
+                     "AND auction_ref=?", (HORDE, k, r["auction_ref"]))
+        return round((at - f["t"]) / 3_600_000, 1) if f and f["t"] else None
+    want = {k: reference(k, at) for k, at in ats.items()}
+    assert all(svc.cheapest_listing_age_h(HORDE, k, at) == want[k] for k, at in ats.items())
+    assert svc.cheapest_listing_ages_h(HORDE, ats) == want
+    assert want["9999999"] is None and any(v is not None for v in want.values())
+    assert svc.cheapest_listing_ages_h(HORDE, {}) == {}
 
 
 @pytest.mark.parametrize("page", [1, 3, 7, 50_000])
