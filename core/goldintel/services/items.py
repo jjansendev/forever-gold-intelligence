@@ -540,19 +540,20 @@ class ItemsMixin(ServicesPart):
         """How long the cheapest listing in the latest snapshot has been up unsold (by auction id)."""
         return self.cheapest_listing_ages_h(market_id, {item_key: at})[item_key]
 
-    def cheapest_listing_ages_h(self, market_id: str, at_by_key: dict[str, int]) -> dict[str, float | None]:
+    def cheapest_listing_ages_h(self, market_id: str, at_by_key: dict[str, int | None],
+                                chunk: int = 400) -> dict[str, float | None]:
         """cheapest_listing_age_h for many items at once: two statements per 400 items, not two per item (a whole-house
-        build such as vendor_flips must not ask the index once per item). Equal cheapest prices are broken by auction id."""
+        build such as vendor_flips must not ask the index once per item). Equal cheapest prices keep the original pick (lowest obs_id)."""
         out: dict[str, float | None] = {k: None for k in at_by_key}
-        items = list(at_by_key.items())
-        for i in range(0, len(items), 400):
-            ch = items[i:i + 400]
+        items = [(k, at) for k, at in at_by_key.items() if at is not None]     # no time: None, as before
+        for i in range(0, len(items), chunk):
+            ch = items[i:i + chunk]
             vals = ",".join("(?,?)" for _ in ch)
             flat = [x for kv in ch for x in (kv[0], int(kv[1]))]
             refs = self.repo.query(
                 "SELECT v.column1 k, v.column2 t, (SELECT o.auction_ref FROM auction_observation o WHERE o.market_id=? "
                 "AND o.item_key=v.column1 AND o.observed_at=v.column2 AND o.unit_buyout IS NOT NULL "
-                f"ORDER BY o.unit_buyout, o.auction_ref LIMIT 1) ref FROM (VALUES {vals}) v", (market_id, *flat))
+                f"ORDER BY o.unit_buyout, o.obs_id LIMIT 1) ref FROM (VALUES {vals}) v", (market_id, *flat))
             found = [(r["k"], r["t"], r["ref"]) for r in refs if r["ref"]]
             if not found:
                 continue
