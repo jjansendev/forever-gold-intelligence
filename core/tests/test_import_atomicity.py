@@ -102,13 +102,14 @@ def test_clock_skew_against_the_mac_does_not_matter(monkeypatch):
 
 
 def test_empty_location_clears_stale_stock():
-    """INT-005 / GI-010: WoW writes an emptied table as {} (parsed as []): the location is empty now."""
+    """INT-005 / GI-010: WoW writes an emptied table as {} (parsed as []): the location is empty now.
+    SPEC-1 C1: only when it says it read slots (`slots` > 0); an empty record without them is unknown."""
     repo = SQLiteRepository()
     import_export(repo, with_save(FIX).encode())
     cid = repo.one("SELECT character_id FROM character WHERE name='Testchar'")["character_id"]
     assert {r["location"]: r["quantity"] for r in repo.latest_inventory(cid)} == {"bags": 40}
     emptied = FIX.replace('["t"] = 1795003600,\n\t\t\t\t\t["items"] = {\n\t\t\t\t\t\t[9000001] = 40,\n\t\t\t\t\t},',
-                          '["t"] = 1795003700,\n\t\t\t\t\t["items"] = {\n\t\t\t\t\t},', 1)
+                          '["t"] = 1795003700,\n\t\t\t\t\t["slots"] = 16,\n\t\t\t\t\t["items"] = {\n\t\t\t\t\t},', 1)
     assert emptied != FIX
     import_export(repo, with_save(emptied, SAVED + 200).encode())
     assert repo.latest_inventory(cid) == []

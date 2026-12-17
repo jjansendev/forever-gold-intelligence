@@ -21,7 +21,7 @@ for ev, key in pairs({ MERCHANT_CLOSED = "m", MAIL_CLOSED = "mail", AUCTION_HOUS
                       TRADE_CLOSED = "trade", BANKFRAME_CLOSED = "bank" }) do
   ns.on(ev, function()
     blocked[key] = nil
-    if ns.session then baseline = ns.bagCounts() end   -- re-baseline after a window closes
+    if ns.session then baseline = ns.bagCounts() end   -- re-baseline after a window closes (unreadable: nil, the next readable read sets it)
   end)
 end
 
@@ -65,7 +65,7 @@ end
 function ns.startSession()
   if ns.session then return ns.print("A session is already running") end
   if not ns.features.bags then return ns.print("Bag API unavailable; cannot track loot (see /gi diag)") end
-  baseline = ns.bagCounts() or {}
+  baseline = ns.bagCounts()      -- nil when unreadable: the first readable BAG_UPDATE_DELAYED sets it (never {}: the whole bag would count as loot)
   ns.session = {
     id = string.format("%s-%d", ns.charKey(), ns.now()), char = ns.charKey(),
     startT = ns.now(), startMoney = money(), zone = GetZoneText(), items = {}, lootCopper = 0,
@@ -94,9 +94,10 @@ end
 
 ns.on("BAG_UPDATE_DELAYED", function()
   local s = ns.session
-  if not s or isBlocked() or not baseline then return end
+  if not s or isBlocked() then return end
   local now = ns.bagCounts()
   if not now then return end
+  if not baseline then baseline = now; return end   -- first readable read: baseline only, no loot
   if not looting() then baseline = now; return end   -- not from a loot window: re-baseline only
   for id, n in pairs(now) do
     local gained = n - (baseline[id] or 0)
@@ -125,7 +126,7 @@ ns.on("PLAYER_LOGIN", function()
   if s and ns.features.bags then
     ns.session = s
     s.resumedT = ns.now()     -- anything gained while logged out is not counted
-    baseline = ns.bagCounts() or {}
+    baseline = ns.bagCounts()      -- nil if unreadable yet: see BAG_UPDATE_DELAYED
     ns.print("Resumed farming session")
   end
 end)

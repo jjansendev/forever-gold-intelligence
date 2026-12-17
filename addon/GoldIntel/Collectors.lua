@@ -462,33 +462,45 @@ ns.on("PLAYER_LOGIN", function()
 end)
 
 -- ── inventory ──────────────────────────────────────────────────────────────
+-- Returns counts, slots, and where a read failed ("bag 2 slot 5"). slots = containers' readable slots in total: 0 means the client returned
+-- nothing (login too early, logout: UNVERIFIED which moments) = unknown, not empty (SPEC-1 A2). A slot
+-- that can't be read (an error, a secret value) makes the whole read unknown too: never a false "empty".
 local function readContainers(indexes)
-  local counts = {}
+  local counts, total = {}, 0
   for _, bag in ipairs(indexes) do
     local okN, slots = ns.safe(C_Container.GetContainerNumSlots, bag)
-    if okN and type(slots) == "number" then
+    if okN and type(slots) == "number" and not ns.isSecret(slots) then
+      total = total + math.max(0, slots)
       for slot = 1, slots do
         local okI, info = ns.safe(C_Container.GetContainerItemInfo, bag, slot)
-        if okI and type(info) == "table" and info.itemID and not ns.isSecret(info.itemID) then
+        if not okI or (type(info) == "table" and (ns.isSecret(info.itemID) or ns.isSecret(info.stackCount))) then
+          return counts, 0, "bag " .. bag .. " slot " .. slot
+        end
+        if type(info) == "table" and info.itemID then
           counts[info.itemID] = (counts[info.itemID] or 0) + (info.stackCount or 1)
           if ns.noteItemLink and type(info.hyperlink) == "string" then pcall(ns.noteItemLink, info.hyperlink) end
         end
       end
     end
   end
-  return counts
+  return counts, total
 end
 
 -- The last equipped bag's id: Mainline counts the reagent bag (NUM_TOTAL_EQUIPPED_BAG_SLOTS = 5);
 -- old Classic has none, and its id 5 is the first bank bag (GI-070; Forever's layout UNVERIFIED, C-12).
 function ns.lastBag() return NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4 end
 
-function ns.bagCounts()
+-- Counts of what the bags hold, or nil when the bags can't be read (feature off, or 0 readable slots).
+-- Callers keep their last good value on nil (Farming's baseline).
+function ns.readBags()
   if not ns.features.bags then return nil end
   local idx = {}
   for b = 0, ns.lastBag() do table.insert(idx, b) end
-  return readContainers(idx)
+  local counts, slots, bad = readContainers(idx)
+  if slots <= 0 then return nil, 0, bad end
+  return counts, slots
 end
+function ns.bagCounts() return (ns.readBags()) end
 
 local function bankIndexes()
   local idx = {}
@@ -508,34 +520,75 @@ local function bankIndexes()
   return idx
 end
 
-local function snapshotBags()
-  local counts = ns.bagCounts()
-  if not counts then return end
-  local c = ns.char()
-  if not (c and c.inventory) then return end   -- GB-086
-  c.inventory.bags = { t = ns.now(), items = counts }
-  for id in pairs(counts) do ns.catalogItem(id) end
+-- Store a location's snapshot. No readable slots = unknown: the last record stays (SPEC-1 A2).
+-- Empty with slots > 0 is a real empty and is stored. Items are catalogued once per session.
+local cataloged = {}
+local function store(c, where, counts, slots)
+  if not (c and c.inventory) or not counts or not slots or slots <= 0 then return false end   -- GB-086
+  c.inventory[where] = { t = ns.now(), items = counts, slots = slots }
+  for id in pairs(counts) do
+    if not cataloged[id] and ns.catalogItem(id) then cataloged[id] = true end   -- not cached yet: again next read
+  end
+  return true
 end
 
-ns.on("PLAYER_LOGIN", snapshotBags)
-ns.on("PLAYER_LOGOUT", snapshotBags)
--- The bank: read when it opens and again (debounced) whenever its slots change while it's open, so
--- deposits and withdrawals during the visit are counted (GI-070).
 local bankOpen = false
 local function readBank()
-  if not ns.features.bags or not bankOpen then return end
-  local c = ns.char()
-  if not c then return end
-  local counts = readContainers(bankIndexes())
-  c.inventory.bank = { t = ns.now(), items = counts }
-  for id in pairs(counts) do ns.catalogItem(id) end
+  local counts, slots = readContainers(bankIndexes())
+  return store(ns.char(), "bank", counts, slots)
 end
-local readBankSoon = ns.coalesce(readBank, 0.5)
-ns.on("BANKFRAME_OPENED", function() bankOpen = true; readBankSoon() end)
+
+-- Bags and (when open) bank are read in one pass, so a stack moved between them is never counted twice.
+-- Never at PLAYER_LOGOUT: the client no longer returns the bags then (SPEC-1 A1).
+local function readInventory()
+  local counts, slots = ns.readBags()
+  -- bank open but unreadable: keep both old records rather than fresh bags beside an old bank
+  if bankOpen and not readBank() then return end
+  store(ns.char(), "bags", counts, slots)
+end
+local readSoon = ns.coalesce(readInventory, 0.5)
+local readNext = ns.coalesce(readInventory, 0)      -- next frame: one read for a burst (sorting the bank)
+-- Not at once: at login the slots may be there before their items are (UNVERIFIED), which would look empty.
+ns.on("PLAYER_LOGIN", readSoon)
+ns.on("BANKFRAME_OPENED", function() bankOpen = true; readSoon() end)
 ns.on("BANKFRAME_CLOSED", function() bankOpen = false end)
+-- BAG_UPDATE_DELAYED: always (bags); the bank's own events only while it is open (GI-070). While it is open
+-- each change is also read on the next frame: closing the bank right after a move must not leave fresh bags beside an
+-- old bank (the stack counted twice or lost). Not read at BANKFRAME_CLOSED: what the client returns then is
+-- UNVERIFIED, and slots without items would be stored as an empty bank.
 for _, ev in ipairs({ "PLAYERBANKSLOTS_CHANGED", "PLAYERBANKBAGSLOTS_CHANGED", "BAG_UPDATE_DELAYED" }) do
   local f = CreateFrame("Frame")
-  if pcall(f.RegisterEvent, f, ev) then f:SetScript("OnEvent", function() if bankOpen then readBankSoon() end end) end
+  if pcall(f.RegisterEvent, f, ev) then
+    f:SetScript("OnEvent", function()
+      if bankOpen then readNext() end
+      if ev == "BAG_UPDATE_DELAYED" or bankOpen then readSoon() end
+    end)
+  end
+end
+
+-- /gi scan and the "Scan inventory" button: read now, say what was found (SPEC-1 A5). No AH request.
+function ns.scanInventory()
+  if not ns.features.bags then return ns.print("Bag API unavailable (see /gi diag).") end
+  local c = ns.char()
+  local counts, slots, bad = ns.readBags()
+  local function unread(what, where)
+    return what .. ": could not be read right now" .. (where and " (" .. where .. ")" or "") .. ", kept the last record"
+  end
+  local okB = store(c, "bags", counts, slots)
+  local function types(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return n end
+  local parts = {}
+  if okB then parts[#parts + 1] = "Bags: " .. types(counts) .. " item types"
+  else parts[#parts + 1] = unread("Bags", bad) end
+  if bankOpen then
+    local bc, bs, bbad = readContainers(bankIndexes())
+    if store(c, "bank", bc, bs) then parts[#parts + 1] = "Bank: " .. types(bc) .. " item types"
+    else parts[#parts + 1] = unread("Bank", bbad) end
+  else
+    local b = c and c.inventory and c.inventory.bank
+    parts[#parts + 1] = (b and b.t) and ("Bank: closed, last read " .. ns.ago(ns.now() - b.t)) or "Bank: never read (open it once)"
+  end
+  ns.print("Inventory scan. " .. table.concat(parts, ". ") .. ".")
+  ns.offerSave("Inventory scanned.")
 end
 
 -- ── vendor prices ──────────────────────────────────────────────────────────
