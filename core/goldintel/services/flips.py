@@ -750,6 +750,7 @@ class FlipsMixin(ServicesPart):
                     continue                               # not even the asking price pays
                 cands.append((iid, price, source, a, ask))
         cleared = self.cleared_many(market_id, [str(c[0]) for c in cands])
+        ages = self.cheapest_listing_ages_h(market_id, {str(c[0]): c[3].observed_at for c in cands if c[3].observed_at})
         for iid, price, source, a, ask in cands:
             cl = cleared[str(iid)]
             if cl is not None:
@@ -770,7 +771,7 @@ class FlipsMixin(ServicesPart):
             if supply_days is not None and supply_days > 14:
                 skipped["already 14+ days of stock listed at the current sales pace"] += 1
                 continue
-            stuck_h = self.cheapest_listing_age_h(market_id, str(iid), a.observed_at) if a.observed_at else None
+            stuck_h = ages.get(str(iid))
             net = int(sell * (1 - cut))
             if net <= price:
                 skipped["sells, but not for more than the vendor price after the cut"] += 1
