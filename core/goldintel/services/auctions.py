@@ -64,7 +64,7 @@ class AuctionsMixin(ServicesPart):
         # the whole auction otherwise; read with what the app knows about the item (market/owned.py)
         commodity = commodity_status(self.repo, {r["item_id"] for r in rows
                                                  if not r.get("unit_price") and (r["quantity"] or 1) > 1}, now)
-        from ..alerts import MAX_AUCTION_MS
+        from ..alerts import auction_ends
         # GB-170: one rule with alerts.py: an auction ends at seen_at + its time left (capped at the longest
         # duration, 48 h; unknown time left: 48 h). A row past that hasn't sold (no sale mail yet) and is
         # no longer listed: "ended", out of every total, never "active".
@@ -73,8 +73,7 @@ class AuctionsMixin(ServicesPart):
         for r in rows:
             qty = max(1, r["quantity"])
             prices[id(r)] = resolve(r["buyout"], qty, r.get("unit_price"), commodity.get(r["item_id"]))
-            left = r["time_left_s"] * 1000 if r["time_left_s"] else MAX_AUCTION_MS     # 0/None: not recorded
-            ends = (r["seen_at"] or 0) + min(max(0, left), MAX_AUCTION_MS)
+            ends = auction_ends(r["seen_at"], r["time_left_s"])
             r_state = "sold" if r["status"] == 1 else ("ended" if now > ends else "active")   # alerts.py: ends < now
             prices[id(r)].update(ends=ends, state=r_state)
         keys = _auction_keys(self.repo, rows, prices)          # the variant each auction is (TAB-APPB-009)
