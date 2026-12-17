@@ -238,8 +238,9 @@ def test_scan_churn_in_bulk_equals_one_read_per_item(sample):
                 assert any(v and v["units_per_day"] for v in bulk.values())     # the churn path was reached
 
 
-def _per_item_queries(path: str) -> tuple[list[str], list[str]]:
-    """The statements of a whole-house build inside the context: (per-item reads of auction_observation, all)."""
+def _per_item_queries(path: str, age_calls: list[int] | None = None) -> tuple[list[str], list[str]]:
+    """The statements of a whole-house build inside the context: (per-item reads of auction_observation, all).
+    age_calls, if given, gets the number of keys of every cheapest_listing_ages_h call (KI-29)."""
     repo = SQLiteRepository(path)
     svc = S.Services(repo, clock=lambda: NOW[0])
     seen: list[str] = []
@@ -257,6 +258,13 @@ def _per_item_queries(path: str) -> tuple[list[str], list[str]]:
         raise AssertionError("cheapest_listing_age_h called per item in a whole-house build")
     mp = pytest.MonkeyPatch()
     mp.setattr(S.Services, "cheapest_listing_age_h", no_single)
+    if age_calls is not None:
+        real = S.Services.cheapest_listing_ages_h
+
+        def counted(self, market_id, at_by_key, *a, **k):
+            age_calls.append(len(at_by_key))
+            return real(self, market_id, at_by_key, *a, **k)
+        mp.setattr(S.Services, "cheapest_listing_ages_h", counted)
     try:
         _with_context(True, run)
     finally:
@@ -274,7 +282,7 @@ def test_a_whole_house_build_has_no_query_per_item(sample):
     assert not [q for q in seen if "SELECT batch_id, quantity, unit_buyout, listing_count" in q]
 
 
-@pytest.mark.parametrize("hour", [0.5, 2.0, 3.0, 4.0, 13.0])
+@pytest.mark.parametrize("hour", [0.5, 2.0, 3.0, 4.0, 13.0, 23 + 59 / 60])
 def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, hour):
     """The sample's rows are relative to the UTC day, so which items survive vendor_flips' tests depends on the hour: at
     02:00-04:00 UTC a fourth item did, and cheapest_listing_age_h asked the index twice for each (8 > 6, KI-27). The
@@ -286,7 +294,8 @@ def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, 
         mp = pytest.MonkeyPatch()
         mp.setattr("time.time", lambda: now / 1000)
         try:
-            per_item, seen = _per_item_queries(path)
+            calls: list[int] = []
+            per_item, seen = _per_item_queries(path, calls)
         finally:
             mp.undo()
     finally:
@@ -294,6 +303,41 @@ def test_a_whole_house_build_has_no_query_per_item_at_any_time_of_day(tmp_path, 
     assert not [q for q in per_item if "SELECT auction_ref FROM auction_observation" in q
                 or "SELECT MIN(observed_at) t FROM auction_observation" in q], per_item[:10]
     assert len(per_item) == 0, per_item[:10]
+    stmts = [q for q in seen if "WITH w(k, t) AS (VALUES" in q]                # KI-29: at most one call, one statement per 400 keys
+    assert len(calls) <= 1 and len(stmts) <= -(-sum(calls) // 400), (calls, len(stmts))
+
+
+def _age_lookups(path: str) -> tuple[list[int], list[str]]:
+    """(keys per cheapest_listing_ages_h call, the age statements) of one whole-house build."""
+    calls: list[int] = []
+    _, seen = _per_item_queries(path, calls)
+    return calls, [q for q in seen if "WITH w(k, t) AS (VALUES" in q]
+
+
+def test_age_lookups_do_not_grow_with_the_number_of_items(sample):
+    """KI-29: the age lookups of a whole-house build are one bulk call whose statements are per chunk of keys, never per
+    item. The old check only looked for item_key='<key>' in the SQL, which a loop calling the bulk function with one key
+    per item does not produce (one statement per item, values bound as parameters)."""
+    calls, stmts = _age_lookups(sample)
+    assert sum(calls) >= 2, f"the sample must have 2+ age candidates for this check to bite: {calls}"
+    assert len(calls) == 1, f"one call for the whole house, not one per item: {calls}"
+    assert len(stmts) <= -(-calls[0] // 400), (len(stmts), calls)         # at most one statement per chunk of 400 keys
+
+
+def test_a_loop_calling_the_bulk_ages_one_key_at_a_time_fails_the_check(sample, monkeypatch):
+    """The KI-29 mutant: vendor_flips asking cheapest_listing_ages_h once per candidate must be caught."""
+    real = S.Services.cheapest_listing_ages_h
+
+    def loop(self, market_id, at_by_key, *a, **k):
+        out = {}
+        for key, at in at_by_key.items():
+            out.update(real(self, market_id, {key: at}, *a, **k))
+        return out
+    monkeypatch.setattr(S.Services, "cheapest_listing_ages_h", loop)
+    calls, stmts = _age_lookups(sample)
+    assert len(stmts) > 1 or len(calls) > 1, "the one-key loop went undetected"
+    with pytest.raises(AssertionError):
+        test_age_lookups_do_not_grow_with_the_number_of_items(sample)
 
 
 def _legacy_age(repo, market, k, at):
@@ -355,6 +399,88 @@ def test_cheapest_listing_ages_in_bulk_equal_one_read_per_item(sample, tmp_path)
         assert {k: got[k] for k in tied} == {k: expect[k] for k in tied}
     assert all(svc.cheapest_listing_age_h(HORDE, k, t) == expect[k] for k, t in list(ats.items())[:50] + [("9100002", ats["9100002"])])
     assert svc.cheapest_listing_ages_h(HORDE, {}) == {}
+    repo.close()
+
+
+def _main_ages(repo, market_id, at_by_key, chunk=400):
+    """cheapest_listing_ages_h exactly as on main at 25aa88e (two statements per chunk, a first-sighting scan per tied listing)."""
+    out = {k: None for k in at_by_key}
+    items = [(k, at) for k, at in at_by_key.items() if at is not None]
+    for i in range(0, len(items), chunk):
+        ch = items[i:i + chunk]
+        vals = ",".join("(?,?)" for _ in ch)
+        flat = [x for kv in ch for x in (kv[0], int(kv[1]))]
+        refs = repo.query(
+            "SELECT v.column1 k, v.column2 t, (SELECT o.auction_ref FROM auction_observation o WHERE o.market_id=? "
+            "AND o.item_key=v.column1 AND o.observed_at=v.column2 AND o.auction_ref IS NOT NULL AND o.auction_ref<>'' "
+            "AND o.unit_buyout=(SELECT MIN(m.unit_buyout) FROM auction_observation m WHERE m.market_id=? "
+            "AND m.item_key=v.column1 AND m.observed_at=v.column2) "
+            "ORDER BY (SELECT MIN(f.observed_at) FROM auction_observation f WHERE f.market_id=? "
+            "AND f.item_key=o.item_key AND f.auction_ref=o.auction_ref), o.obs_id LIMIT 1) ref "
+            f"FROM (VALUES {vals}) v", (market_id, market_id, market_id, *flat))
+        found = [(r["k"], r["t"], r["ref"]) for r in refs if r["ref"]]
+        if not found:
+            continue
+        vals = ",".join("(?,?)" for _ in found)
+        firsts = repo.query(
+            "SELECT v.column1 k, (SELECT MIN(o.observed_at) FROM auction_observation o WHERE o.market_id=? "
+            f"AND o.item_key=v.column1 AND o.auction_ref=v.column2) t FROM (VALUES {vals}) v",
+            (market_id, *[x for f in found for x in (f[0], f[2])]))
+        first = {r["k"]: r["t"] for r in firsts}
+        for k, t, _ in found:
+            if first.get(k):
+                out[k] = round((t - first[k]) / 3_600_000, 1)
+    return out
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_cheapest_listing_ages_equal_main_on_random_data(tmp_path, seed):
+    """KI-28: the one-pass bulk read gives exactly what main's did: 1,100+ keys, ~20% variant keys, never-listed keys,
+    at=None, NULL and empty refs and buyouts, a second market, shuffled insert order (obs_id unrelated to age), many ties
+    (up to 40-way), ties on the first sighting too, other snapshots than the latest, chunk sizes 400 and 7."""
+    import random
+    rnd = random.Random(seed)
+    repo = SQLiteRepository(str(tmp_path / "r.db"))
+    base = PINNED - 10 * DAY
+    times = [base + n * HOUR for n in range(5)]
+    bid: dict[tuple[str, int], int] = {}
+    for m in (HORDE, NEUTRAL):
+        repo.conn.execute("INSERT OR IGNORE INTO market (market_id, region, ruleset, faction, house_type) "
+                          "VALUES (?, 'us', 'pvp', 'horde', 'faction')", (m,))
+        for t in times:
+            bid[m, t] = repo.conn.execute(
+                "INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at, complete, scope, "
+                "status, note) VALUES ('addon', ?, ?, ?, ?, 1, 'all', 'ok', 'eq')", (f"{m}-{t}", m, t, t)).lastrowid
+    keys = [f"{9_000_000 + n}" + (f"|bz:{n % 90 + 1}" if rnd.random() < 0.2 else "") for n in range(1100)]
+    rows = []
+    for m in (HORDE, NEUTRAL):
+        for k in keys:
+            size = rnd.choice([1, 1, 1, 2, 3, 5, 40]) if m == HORDE else 2
+            for j in range(size):                                   # a tied group: same price at one time, own first sighting
+                at = rnd.choice(times)
+                for t in sorted({at, rnd.choice(times[:times.index(at) + 1])}):
+                    rows.append((bid[m, t], m, k, f"tie-{k}-{j}-{m[-5:]}", 1 if t == at else 9000, t))
+            for j in range(rnd.randint(0, 5)):                      # other listings, some without a price or a ref
+                t = rnd.choice(times)
+                ref = rnd.choice([f"o-{k}-{j}-{m[-5:]}", f"o-{k}-{j}-{m[-5:]}", "", None])
+                rows.append((bid[m, t], m, k, ref, rnd.choice([None, 1, 2, 500]), t))
+    rnd.shuffle(rows)
+    repo.conn.executemany(
+        "INSERT OR IGNORE INTO auction_observation (batch_id, source, market_id, item_key, item_id, auction_ref, quantity, "
+        "unit_buyout, listing_count, observed_at, confidence) VALUES (?, 'addon', ?, ?, ?, ?, 1, ?, 1, ?, 0.9)",
+        [(b, m, k, int(k.split("|")[0]), ref, u, t) for b, m, k, ref, u, t in rows])
+    repo.commit()
+    ats: dict[str, int | None] = {k: (None if rnd.random() < 0.05 else rnd.choice(times)) for k in keys}
+    ats.update({f"never{n}|bz:{n}": times[-1] for n in range(20)})
+    svc = S.Services(repo, clock=lambda: NOW[0])
+    found = 0
+    for m in (HORDE, NEUTRAL):
+        for chunk in (400, 7):
+            want = _main_ages(repo, m, ats, chunk)
+            got = svc.cheapest_listing_ages_h(m, ats, chunk=chunk)
+            assert got == want, [(k, got[k], want[k]) for k in ats if got[k] != want[k]][:5]
+            found += sum(v is not None for v in got.values())
+    assert found > 2000
     repo.close()
 
 
