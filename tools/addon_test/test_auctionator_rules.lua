@@ -93,6 +93,16 @@ T.a6_replicate_scan_is_told_once_per_visit_and_normal_scans_are_not = guard(func
   expectEq(n, 1, "once per visit, when the callback came with no browse results")
 end)
 
+T.a6_replicate_scan_after_browsing_in_the_same_visit_is_told = guard(function(ns)
+  mock(); ns.auctionatorRegister(); fire("AUCTION_HOUSE_SHOW")
+  MOCK.printed = {}
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", { row(2589, 100) })
+  cbs[1]()                                                     -- a normal scan: browse results came
+  expect(not contains(MOCK.printed, "replicate"), "a scan that sent browse results is not told")
+  cbs[1]()                                                     -- a later update with no browse results since
+  expect(contains(MOCK.printed, "replicate"), "browsing earlier in the visit doesn't hide a replicate scan")
+end)
+
 T.the_cap_is_kept = guard(function(ns)
   mock(); ns.auctionatorRegister(); fire("AUCTION_HOUSE_SHOW")
   GoldIntelDB.atr = { horde = { t = 1, n = 40000, p = { [1] = 5 }, ts = { [1] = 1 } } }
