@@ -71,7 +71,7 @@ local V                                           -- this AH visit: what was see
 -- pending/old: the query has not been answered yet, and the list the client showed when it was sent.
 -- searched[itemID]: an item search was sent for it this visit (it may refresh that item in the list shown).
 local function newVisit()
-  V = { p = {}, q = {}, first = {}, amb = {}, events = 0, told = false, queried = false, pending = false, searched = {} }
+  V = { p = {}, q = {}, first = {}, amb = {}, events = 0, atUpdate = 0, told = false, queried = false, pending = false, searched = {} }
 end
 newVisit()
 
@@ -274,11 +274,14 @@ function ns.auctionatorNewer(itemID, kind)
   return price, age
 end
 
--- Auctionator's DB-update callback: check your auctions; and (A6) when no browse results came since the house
--- opened, its "replicate" scan (off by default) was used, which the game does not share: say so once per visit.
+-- Auctionator's DB-update callback: check your auctions; and (A6) when no browse results came since its previous
+-- update this visit (or since the house opened), its "replicate" scan (off by default) was used, which the game does
+-- not share: say so once per visit. Counted per update, so browsing earlier in the visit doesn't hide a later one.
 local function dbUpdated()
   pcall(ns.checkWithAuctionator)
-  if ns.scan and ns.scan.ahOpen and V.events == 0 and not V.told then
+  local none = V.events == V.atUpdate
+  V.atUpdate = V.events
+  if ns.scan and ns.scan.ahOpen and none and not V.told then
     V.told = true
     ns.print("Auctionator's replicate scan can't be read by Gold Intel: use its normal Full Scan to keep prices.")
   end
