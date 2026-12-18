@@ -542,7 +542,9 @@ T.r3_an_app_output_value_is_never_labelled_as_your_search = guard(function(ns)
   ns.char().recipes = { [2963] = { reagents = { { 2589, 2 } }, out = 2996, qmin = 1, qmax = 1 } }
   GoldIntelData.markets.horde.t = MOCK.time - 120 * HOUR; GoldIntelData.t = MOCK.time - 120 * HOUR
   MOCK.faction = "Horde"
-  ns.data.seen(2996, 650, "horde")                                  -- you just searched the output
+  -- you just searched the output and it costs more than the app's value (a cheaper one replaces that value, under its
+  -- own label: test_craft_one_profit)
+  ns.data.seen(2996, 950, "horde")
   keep(2589, 40, 5 * MIN)
   local b = ns.recipeBreakdown(2963, "horde")
   expectEq(b.value, 900, "the app's market value")

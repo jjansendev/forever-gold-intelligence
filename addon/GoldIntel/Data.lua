@@ -17,7 +17,7 @@ local DEFAULTS = {
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipBuyNow = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
   sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
-  ahPanel = true, profPanel = true, blizzShow = true, blizzSearchText = true, minimap = { hide = false, angle = 205 },
+  ahTab = true, ahPanel = true, profPanel = true, blizzShow = true, blizzSearchText = true, minimap = { hide = false, angle = 205 },
 }
 
 ns.on("ADDON_LOADED", function(_, name)
@@ -776,6 +776,7 @@ function D.recipe(recipeID, kind)
     r.age = D.rowAge(tonumber(ag), kind)
     r.basis, r.flags = D.parseCode(code)
     r.vd = VERDICT[string.match(code, "[%?!]$") or ""]
+    r.code, r.ag = code, tonumber(ag)
   end
   return r
 end

@@ -54,11 +54,7 @@ end
 
 -- add q of an item to the in-game cart at this house, on top of what an earlier add put there
 local function addToCart(id, q, max)
-  if not id or not q or q <= 0 then return end
-  -- what the cart already plans for it here: the app's line too, after a /reload (TAB-PAR-005)
-  local line = ns.cartLineFor and ns.cartLineFor(id, ns.data.currentKind())
-  local have = line and line.q or 0
-  ns.cartAddLocal(id, have + q, max, nil, "craft")      -- labelled Crafting materials, in game and in the app
+  if id and q and q > 0 then ns.cartAddForCraft(id, q, max, ns.data.currentKind()) end
 end
 
 local function openRecipe(r)
@@ -72,18 +68,62 @@ local function openRecipe(r)
 end
 
 -- ── top crafts ──────────────────────────────────────────────────────────────
--- the rows to show (mine / all, one profession / all), cached until something changes
+-- The profit of a recipe is the one the profession window shows (ns.recipeProfit): worked out in game when your
+-- Auctionator scan has newer prices than the app, else the app's. An in-game row (scan = true) has its own cost,
+-- sale and materials and none of the app's confidence.
+local function scanRow(rid, b, app, rec)
+  local r = { id = "craft:" .. rid, rid = rid, scan = true, b = b, age = b.age, c = b.cost, r = b.expect, p = b.profit,
+              n = app and app.n or rec and rec.name or ("recipe " .. rid), pr = app and app.pr or rec and rec.prof or "",
+              item = app and app.item or b.out, on = app and app.on, d = b.dpd or app and app.d, uv = app and app.uv, k = app and app.k }
+  r.fromScan = (b.usesKept or b.usesOwn) and b.fresh          -- newer prices than the app's: your scan's or your search's
+  if b.noAge or not b.age or b.age > ns.data.LIVE_MAX then r.st = 1 end        -- drawn stale (T.rowStale)
+  r.roi = b.cost > 0 and math.floor(b.profit / b.cost * 100 + 0.5) or nil
+  r.m, r.unpriced = ns.breakdownMats(b)
+  return r
+end
+
+-- the rows to show (mine / all, one profession / all), cached until something changes: at most one recount per 10 s
+-- while a scan is running
 local function craftRows(pg, sec)
   local rows, total = T.rows(sec)
   local me = myIndex(sec)
   local mine = st.mine and me ~= nil
-  local key = tostring(rows) .. "|" .. tostring(mine) .. "|" .. tostring(st.prof)
+  local kind = ns.data.currentKind()
+  local c = ns.char and ns.char()
+  local saved = c and type(c.recipes) == "table" and c.recipes or {}
+  local key = table.concat({ tostring(rows), tostring(saved), tostring(mine), tostring(st.prof), kind, math.floor(ns.now() / 10) }, "|")
   if pg.craftKey ~= key then
-    local out = {}
+    local out, have, scans = {}, {}, 0
     for _, r in ipairs(rows) do
-      if (not mine or knows(r, me)) and (not st.prof or r.pr == st.prof) then out[#out + 1] = r end
+      local own = saved[r.rid] or saved[tostring(r.rid)]           -- learned since the app's file was written: yours too
+      if (not mine or knows(r, me) or own) and (not st.prof or r.pr == st.prof) then
+        local _, est, _, b = ns.recipeProfit(r.rid, kind)
+        have[r.rid or 0] = true
+        if est and b then r = scanRow(r.rid, b, r) end
+        if r.fromScan then scans = scans + 1 end
+        out[#out + 1] = r
+      end
     end
-    pg.craftKey, pg.craftList = key, out
+    -- your own recipes the app's list left out (it sends each profession's best): the window shows them, so this does
+    for id, rec in pairs(saved) do
+      local rid = tonumber(id)
+      if rid and not have[rid] and type(rec) == "table" and (not st.prof or rec.prof == st.prof) then
+        local profit, est, cost, b = ns.recipeProfit(rid, kind)
+        if est and b then
+          local r = scanRow(rid, b, nil, rec)
+          if r.fromScan then scans = scans + 1 end
+          out[#out + 1] = r
+        elseif profit then
+          local a = ns.data.recipe(rid, kind)
+          local mats, unpriced = ns.recipeMats(rid, kind)
+          out[#out + 1] = { id = "craft:" .. rid, rid = rid, n = rec.name or ("recipe " .. rid), pr = rec.prof or "",
+                            item = (a.out or 0) > 0 and a.out or nil, c = cost, p = profit, m = mats, unpriced = unpriced,
+                            cf = a.conf and a.conf * 100 or nil, fl = a.code and a.code:gsub("[%?!]$", "") or nil,
+                            vd = a.code and a.code:match("[%?!]$") or nil, ag = a.ag }
+        end
+      end
+    end
+    pg.craftKey, pg.craftList, pg.craftScans = key, out, scans
   end
   return pg.craftList, rows, total, mine, me
 end
@@ -94,7 +134,7 @@ local function house(sec)
 end
 
 -- "Enchanting: 2 profitable · 1 unprofitable · 2 missing prices" for the professions in view
-local function craftSummary(sec, mine, me, list)
+local function craftSummary(sec, mine, me, list, scans)
   local h = house(sec)
   local parts, mineProf = {}, {}
   for _, r in ipairs(list or {}) do mineProf[r.pr or ""] = true end
@@ -103,8 +143,10 @@ local function craftSummary(sec, mine, me, list)
       parts[#parts + 1] = string.format("%s: %d profitable · %d not · %d missing prices", p.pr, p.ok or 0, p.bad or 0, p.miss or 0)
     end
   end
+  -- the app counts every recipe at its own prices: not what the rows priced from your scan add up to
+  local note = (scans or 0) > 0 and (scans .. " priced from your Auctionator scan or your own searches (Trust: Scan, Search)." .. (#(h.prof or {}) > 0 and " The app's own counts: " or " ")) or ""
   local who = mine and ("recipes " .. ((sec.chars[me] or {}).n or "you") .. " knows") or "every character's recipes"
-  return "At the " .. houseWord(ns.data.currentKind()) .. " AH, " .. who .. ". " .. table.concat(parts, "  ·  ")
+  return "At the " .. houseWord(ns.data.currentKind()) .. " AH, " .. who .. ". " .. note .. table.concat(parts, "  ·  ")
 end
 
 local function craftEmpty(sec, mine)
@@ -121,16 +163,7 @@ local function craftEmpty(sec, mine)
 end
 
 local function addCraftMats(r)
-  local buy, vendor, make = 0, {}, {}
-  for _, m in ipairs(r.m or {}) do
-    local id, q, max, how = m[1], m[2], m[3], m[4]
-    if how == 0 then addToCart(id, q * st.n, max); buy = buy + 1
-    elseif how == 1 then vendor[#vendor + 1] = (q * st.n) .. "x " .. ns.itemName(id)
-    else make[#make + 1] = ns.itemName(id) end
-  end
-  if #vendor > 0 then ns.print("From a vendor for " .. st.n .. "x " .. r.n .. ": " .. table.concat(vendor, ", ")) end
-  if #make > 0 then ns.print("Make these yourself first: " .. table.concat(make, ", ")) end
-  if buy == 0 and #vendor == 0 and #make == 0 then ns.print(r.n .. ": no materials to buy.") end
+  ns.craftMatsToCart(r.n, r.m, r.unpriced, st.n, ns.data.currentKind())
 end
 
 -- ── level plan ──────────────────────────────────────────────────────────────
@@ -229,6 +262,19 @@ local function nextSearch(p)
   end
 end
 
+-- Trust: the app's badge, or for a row worked out in game where its prices are from and how old the oldest is
+local craftTrust = T.col.trust(nil, 80, 80)
+do
+  local badge, short = craftTrust.text, craftTrust.short
+  local function scanText(r) return ui.hex(r.st and C.warn or C.info) .. (r.fromScan and (r.b.usesKept and "Scan" or "Search") or "In game") .. "|r" end
+  craftTrust.text = function(r, sec)
+    if not r.b then return badge(r, sec) end
+    if r.b.noAge then return scanText(r) .. " " .. ui.hex(C.muted) .. "age unknown|r" end
+    return scanText(r) .. (r.age and (" " .. ui.hex(C.muted) .. ns.ago(r.age) .. "|r") or "")
+  end
+  craftTrust.short = function(r, sec) if r.b then return scanText(r) end return short(r, sec) end
+end
+
 -- ── the page ────────────────────────────────────────────────────────────────
 local function showView(pg)
   for i, tb in ipairs(pg.views) do tb:SetShown(i == st.view) end
@@ -311,19 +357,26 @@ T.register({
         T.col.money("r", "Sells for", 66, 70),
         T.col.profit("p", "Profit", 70, 95),
         { key = "d", label = "Sells/d", width = 44, prio = 50, align = "RIGHT", text = function(r) return r.d and tostring(r.d) or "?" end },
-        T.col.trust(nil, 80, 80),
+        craftTrust,
       },
       tooltip = function(r)
-        local out = { { "Materials", ns.money(r.c or 0) }, { "Sells for (after the cut)", ns.money(r.r or 0) },
+        if r.b then
+          local out = { r.fromScan and "Worked out in game from your Auctionator scan and searches, as in the profession window."
+            or "Worked out in game (the app hasn't priced it), as in the profession window." }
+          for _, line in ipairs(ns.breakdownText(r.b, ns.data.currentKind())) do out[#out + 1] = line end
+          if r.uv then out[#out + 1] = "The app marks its sell price unverified: little history here, or far above other houses." end
+          return out
+        end
+        local out = { { "Materials", ns.money(r.c or 0) }, { "Sells for (after the cut)", r.r and ns.money(r.r) or "see the app" },
                       { "Profit", ui.pnl(r.p) } }
         if r.roi then out[#out + 1] = { "Return", r.roi .. "%" } end
         if r.d then out[#out + 1] = { "Sells a day (est.)", tostring(r.d) } end
         if r.dts then out[#out + 1] = { "Days to sell one", tostring(r.dts) } end
         if r.uv then out[#out + 1] = "Unverified sell price: little history here, or far above other houses." end
         if r.nk then out[#out + 1] = "None of your characters knows this recipe (from the shared recipe database): learn it first." end
-        out[#out + 1] = "Profit is after the AH cut and the expected deposit cost (the app's Crafting Profits page)."
+        out[#out + 1] = "Profit is after the AH cut, the expected deposit cost and the units expected not to sell (the app's Crafting Profits page)."
         for _, m in ipairs(r.m or {}) do
-          out[#out + 1] = { m[2] .. "x " .. ns.itemName(m[1]), (m[4] == 1 and "vendor " or m[4] == 2 and "make it " or "") .. ns.money(m[3]) }
+          out[#out + 1] = { m[2] .. "x " .. ns.itemName(m[1]), (m[4] == 1 and "vendor " or m[4] == 2 and "make it " or "") .. (m[3] and ns.money(m[3]) or "") }
         end
         return out
       end,
@@ -436,7 +489,7 @@ T.register({
       local list, rows, total, mine, me = craftRows(pg, sec)
       pg.crafts.opts.empty = craftEmpty(sec, mine)
       pg.crafts:SetRows(list, sec)
-      setSummary(pg, craftSummary(sec, mine, me, list))
+      setSummary(pg, craftSummary(sec, mine, me, list, pg.craftScans))
       return #rows, total
     end
     local p = currentPlan(sec)

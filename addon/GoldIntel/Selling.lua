@@ -1069,11 +1069,19 @@ function ns.nextAction()
 end
 
 -- Key bindings (Bindings.xml): each key press is a real hardware event, and one AH request.
-GoldIntel_NextAction = ns.pressed(function() ns.nextAction() end)
-GoldIntel_PostNext = ns.pressed(function() ns.postNext() end)
-GoldIntel_CancelNext = ns.pressed(function() ns.cancelNext() end)
-GoldIntel_BuyNext = ns.pressed(function() ns.buyNext() end)
-GoldIntel_SearchNext = ns.pressed(function() ns.searchNext() end)
+-- At the AH with the window hidden behind its tab, the press opens the tab and does nothing else (Sh.revealTab).
+local function seen(fn, page)
+  return ns.pressed(function()
+    if ns.shell and ns.shell.revealTab and ns.shell.revealTab(type(page) == "function" and page() or page) then return end
+    fn()
+  end)
+end
+GoldIntel_NextAction = seen(function() ns.nextAction() end)
+GoldIntel_PostNext = seen(function() ns.postNext() end, "Sell")
+GoldIntel_CancelNext = seen(function() ns.cancelNext() end, "Auctions")
+-- the page that shows what the next press would buy
+GoldIntel_BuyNext = seen(function() ns.buyNext() end, function() return A.target and A.target.cart and "Cart" or "Buy" end)
+GoldIntel_SearchNext = seen(function() ns.searchNext() end, "Buy")
 BINDING_HEADER_GOLDINTEL = "Gold Intel"
 BINDING_NAME_GOLDINTEL_NEXT = "Next action (post, cancel, buy or search)"
 BINDING_NAME_GOLDINTEL_POST = "Post next"

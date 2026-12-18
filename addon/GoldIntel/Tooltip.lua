@@ -112,8 +112,11 @@ function ns.tooltipLines(itemID, stack, link)
     if s.tooltipAuctionator and ns.auctionatorNewer then atr, atrAge = ns.auctionatorNewer(itemID, kind) end
     if atr then table.insert(lines, { "Your Auctionator scan", amt(atr) .. "  " .. ns.ago(atrAge) }) end
     -- selling it here: what a sale at the market value leaves after this house's cut, and the deposit at risk
-    if s.tooltipNet and (atr or e.mv or e.min) then
-      ns.netLines(lines, itemID, kind, atr or e.mv or e.min, mult, atr and ("your Auctionator scan " .. ns.ago(atrAge)) or (e.mv and "market value" or "lowest listed"))
+    -- (your own search of it here comes before the app's older market value)
+    local own = not atr and e.minLive and e.minT and e.min or nil
+    if s.tooltipNet and (atr or own or e.mv or e.min) then
+      ns.netLines(lines, itemID, kind, atr or own or e.mv or e.min, mult, atr and ("your Auctionator scan " .. ns.ago(atrAge))
+        or own and ("your search " .. ns.ago(ns.now() - e.minT)) or (e.mv and "market value" or "lowest listed"))
     end
     local r = D.resale(e, kind)
     if r and (r.value ~= e.mv or (r.trust and r.vd ~= "ok")) then
@@ -186,7 +189,9 @@ function ns.tooltipLines(itemID, stack, link)
     local c = D.craftFor(itemID, kind)
     if c then
       if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
-      table.insert(lines, { "Craft cost", ns.money(c.cost) .. "  (profit " .. ns.ui.pnl(c.profit) .. ")" })
+      local p, est, cost = ns.recipeProfit(c.recipeID, kind)           -- as the profession window and the Crafting tab show it
+      if not est then p, cost = c.profit, c.cost end
+      table.insert(lines, { "Craft cost", ns.money(cost) .. "  (profit " .. (est and "~" or "") .. ns.ui.pnl(p) .. ")" })
     end
   end
   local suffix = ns.variantOf(link)
