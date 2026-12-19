@@ -422,5 +422,9 @@ function ns.sniperIgnore(id)
   ns.emit("AHPANEL")
 end
 
-GoldIntel_SniperToggle = ns.pressed(function() ns.sniperToggle() end)
+GoldIntel_SniperToggle = ns.pressed(function()
+  -- starting it from a hidden window: this press only opens the Gold Intel tab (Sh.revealTab); stopping always works
+  if not SN.running and ns.shell and ns.shell.revealTab and ns.shell.revealTab("Snipe") then return end
+  ns.sniperToggle()
+end)
 BINDING_NAME_GOLDINTEL_SNIPER = "Sniper on/off"

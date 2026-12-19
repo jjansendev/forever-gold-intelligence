@@ -15,9 +15,10 @@ local OPTIONS = {
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
   { key = "tooltipBuyNow", label = "  ...including the profit if you buy the listing under the mouse in Blizzard's AH window", indent = true },
-  { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
+  { key = "ahTab", label = "Put Gold Intel on its own tab in the Auction House window, hidden until you click it (from the next visit)" },
+  { key = "ahPanel", label = "  ...without the tab: open the Gold Intel window beside the Auction House", indent = true },
   { key = "blizzSearchText", label = "Type the item's name into Blizzard's AH search box when Gold Intel searches it" },
-  { key = "blizzShow", label = "Show the item in Blizzard's AH window when Gold Intel searches it, with the cart's quantity filled in (Blizzard's window makes the one search)" },
+  { key = "blizzShow", label = "Show the item in Blizzard's AH window when Gold Intel searches it, with the cart's quantity filled in (not from the Gold Intel tab)" },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a search, or Auctionator's scan)" },
   { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },
@@ -76,7 +77,7 @@ local function buildPanel()
   p.checks = {}
   for i, o in ipairs(OPTIONS) do
     local cb = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
-    cb:SetPoint("TOPLEFT", o.indent and 36 or 16, -70 - (i - 1) * 26)
+    cb:SetPoint("TOPLEFT", o.indent and 36 or 16, -70 - (i - 1) * 25)
     local label = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     label:SetPoint("LEFT", cb, "RIGHT", 4, 0)
     label:SetText(o.label)
@@ -86,7 +87,7 @@ local function buildPanel()
   end
   -- how big the saved data is (GI-039): worked out each time the panel opens
   p.size = p:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-  p.size:SetPoint("TOPLEFT", 16, -70 - #OPTIONS * 26 - 8)
+  p.size:SetPoint("TOPLEFT", 16, -70 - #OPTIONS * 25 - 8)
   p.size:SetPoint("RIGHT", -16, 0)
   p.size:SetJustifyH("LEFT")
   p:SetScript("OnShow", function(self)

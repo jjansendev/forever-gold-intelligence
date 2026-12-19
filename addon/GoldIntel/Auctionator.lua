@@ -267,7 +267,8 @@ function ns.auctionatorNewer(itemID, kind)
   if not price then return nil end
   -- your own live search of this item at this house, made after the kept price was seen, is the newer word
   local lt = ns.live and ns.live.t[itemID]
-  if lt and ns.live.kind[itemID] == kind and ns.now() - lt < age then return nil end
+  -- (and one of the last 15 minutes beats even a newer kept price: ADR-4)
+  if lt and ns.live.kind[itemID] == kind and (ns.now() - lt < age or ns.now() - lt <= (ns.CHECK_AGE or 900)) then return nil end
   local appAge = D.age(kind)
   if appAge and appAge <= age then return nil end               -- the app's prices are at least as new
   return price, age

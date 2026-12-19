@@ -47,8 +47,8 @@ end
 
 -- One recipe worked out in game at house `kind`, from your saved recipe (reagents, output, quantity made) and the
 -- prices above: { lines = { {id, q, unit, total, src} }, cost (nil when a reagent has no price), out, qty, value
--- (one output, the app's market value, else Auctionator's), valueSrc, net (all outputs after the cut), vendor (what a
--- vendor pays for them), profit (net - cost; nil when incomplete), dpd (estimated sales a day) }. nil without the
+-- (one output, the app's price to sell at, else Auctionator's), valueSrc, net (all outputs after the cut), vendor (what a
+-- vendor pays for them), ifSells (net - cost; nil when incomplete), profit (the same with the app's sell chance in it), dpd (estimated sales a day) }. nil without the
 -- recipe's data (open the profession window once, then save).
 function ns.recipeBreakdown(rid, kind)
   kind = kind or D.playerKind()
@@ -57,21 +57,28 @@ function ns.recipeBreakdown(rid, kind)
   if type(rec) ~= "table" or type(rec.reagents) ~= "table" or #rec.reagents == 0 then return nil end
   -- usesKept: some price here is from the kept scan. fresh: every auction price here (the app's too) is at most 12 h
   -- old: only then is the estimate a better word than the app's own profit
-  local lines, cost, complete, usesKept, fresh = {}, 0, true, false, true
+  -- oldest: the age in seconds of the oldest auction price used
+  -- noAge: an auction price whose age isn't known is in it
+  local lines, cost, complete, usesKept, fresh, oldest, noAge = {}, 0, true, false, true, nil, false
+  local usesOwn = false                  -- a price from your own search this session: newer than the app's file too
   for _, rg in ipairs(rec.reagents) do
     local id, q = tonumber(rg[1]), tonumber(rg[2])
     if id and q and q > 0 then
       local u, src, age = ns.reagentPrice(id, kind)
-      if src and src:find("^your Auctionator") then usesKept = true end
+      if src and src:find("^your Auctionator") then usesKept = true elseif src and src:find("^your search") then usesOwn = true end
       if u and src ~= "vendor" and (not age or age > D.LIVE_MAX) then fresh = false end
-      lines[#lines + 1] = { id = id, q = q, unit = u, total = u and u * q or nil, src = src }
+      if u and age then oldest = math.max(oldest or 0, age) elseif u and src ~= "vendor" then noAge = true end
+      lines[#lines + 1] = { id = id, q = q, unit = u, total = u and u * q or nil, src = src, age = age }
       if u then cost = cost + u * q else complete = false end
     end
   end
   local out = tonumber(rec.out)
   local qty = ((tonumber(rec.qmin) or 1) + (tonumber(rec.qmax) or tonumber(rec.qmin) or 1)) / 2
   local e = out and D.item(out, kind)
-  local value, vsrc, vage = e and e.mv, nil, nil
+  -- the app's price to sell at (D.resale: the market value, capped when one lone listing is far above the usual price)
+  local rs = e and D.resale(e, kind) or nil
+  local appValue = rs and rs.value or nil                        -- from a median too, when none is listed: for `sell` below
+  local value, vsrc, vage = e and e.mv and appValue or nil, nil, nil
   if value then vsrc, vage = appLabel(e, kind) end         -- the app's market value: never a live search's age
   -- a kept output price is capped by the same lone-high rule the app's market value is (D.resale: five times the
   -- median): no second rule. With no median known the price stays, labelled as it is.
@@ -88,14 +95,33 @@ function ns.recipeBreakdown(rid, kind)
     local p, a = ns.auctionatorKept(out, kind, D.LIVE_MAX)
     if p then value, vsrc = capped(p, a); vage = a end
   end
+  -- your own search of the output since then (or in the last 15 minutes) saw it cheaper: nobody pays more than that
+  if value and e and e.minLive and e.minT and e.min and e.min < value then
+    local a = ns.now() - e.minT
+    if a <= D.LIVE_MAX and (not vage or a < vage or a <= (ns.CHECK_AGE or 900)) then
+      value, vage = e.min, a
+      vsrc = "your search, " .. ns.ago(a)
+      usesOwn = true
+    end
+  end
   if value and (not vage or vage > D.LIVE_MAX) then fresh = false end
+  if value and vage then oldest = math.max(oldest or 0, vage) elseif value then noAge = true end
   local net = value and math.floor(value * qty * (1 - D.cutRate(kind))) or nil
+  -- The app's craft profit is an expectation: the unsold share and the deposit are taken off. What that leaves of a full
+  -- sale at the app's own price (sell, 0 .. 1) is taken off here too, or a slow seller the app scores as a loss would
+  -- rank as a top craft. Without the app's number it isn't known (sell = nil): the profit is then "if it sells".
+  local sell
+  local app = D.recipe(rid, kind)
+  local full = app and appValue and math.floor(appValue * qty * (1 - D.cutRate(kind))) or 0
+  if net and app and app.profit and app.cost and full > 0 then sell = math.max(0, math.min(1, (app.profit + app.cost) / full)) end
+  local expect = net and math.floor(net * (sell or 1) + 1e-6) or nil
   local cat = out and GoldIntelDB.items and GoldIntelDB.items[out]
   local vend = cat and tonumber(cat.sell)
   return { lines = lines, cost = complete and cost or nil, partial = cost, complete = complete, out = out, qty = qty,
            value = value, valueSrc = vsrc, net = net, vendor = (vend and vend > 0) and math.floor(vend * qty) or nil,
-           profit = (complete and net) and (net - cost) or nil, dpd = e and e.dpd or nil,
-           usesKept = usesKept or (vsrc ~= nil and vsrc:find("^your Auctionator") ~= nil), fresh = fresh }
+           sell = sell, expect = expect, ifSells = (complete and net) and (net - cost) or nil,
+           profit = (complete and expect) and (expect - cost) or nil, noAge = noAge, dpd = e and e.dpd or nil,
+           usesKept = usesKept or (vsrc ~= nil and vsrc:find("^your Auctionator") ~= nil), usesOwn = usesOwn, fresh = fresh, age = oldest }
 end
 
 -- The breakdown as tooltip lines (plain strings)
@@ -115,30 +141,132 @@ function ns.breakdownText(b, kind)
   end
   if b.vendor then t[#t + 1] = "Vendor pays: " .. ns.money(b.vendor) end
   if b.dpd then t[#t + 1] = string.format("Est. sales: ~%s/day (estimate)", b.dpd >= 10 and math.floor(b.dpd + 0.5) or b.dpd) end
-  if b.profit then t[#t + 1] = "Profit if it sells: " .. ns.ui.pnl(b.profit) end
+  if b.ifSells then t[#t + 1] = "Profit if it sells: " .. ns.ui.pnl(b.ifSells) end
+  if b.profit and b.sell then
+    t[#t + 1] = string.format("Expected profit: %s (estimate: the app expects %d%% of the sale after unsold items and the deposit)",
+      ns.ui.pnl(b.profit), math.floor(b.sell * 100 + 0.5))
+  elseif b.profit then
+    t[#t + 1] = "Not counted: the deposit, and the chance that it doesn't sell (the app has no number for this recipe)"
+  end
+  if b.cost then t[#t + 1] = "Priced at the cheapest listings: a bigger batch, or paying up to the cart's limits, costs more." end
   return t
 end
 
 -- The profit to show for a recipe: the app's (crafting/profit.py: deposit risk and sell chance included) when the
--- file has it, else the in-game breakdown's (est = true). nil when neither knows.
+-- file has it, else the in-game breakdown's (est = true). nil when neither knows. Returns profit, est, cost and, for an
+-- estimate, the breakdown. The profession window, the Crafting tab and the tooltips all ask here, so they agree.
 function ns.recipeProfit(rid, kind)
   kind = kind or D.playerKind()
   local r = D.recipe(rid, kind)
-  -- the in-game breakdown comes first only when a price in it really came from your kept Auctionator scan (newer than
-  -- the app's, within 12 h): not because the record as a whole is newer (a search of an unrelated item says nothing
+  -- the in-game breakdown comes first only when a price in it really came from your kept Auctionator scan or your own
+  -- search of it (newer than the app's, within 12 h): not because the record as a whole is newer (a search of an unrelated item says nothing
   -- about this recipe)
   -- and every auction price in it (the app's too) is at most 12 h old: a breakdown that blends a 5-minute scan price
   -- with 5-day-old app prices is not newer information, so then the app's profit stands
   local kept = type(GoldIntelDB.atr) == "table" and GoldIntelDB.atr[kind]
   local b
-  if type(kept) == "table" and type(kept.ts) == "table" then
+  if (type(kept) == "table" and type(kept.ts) == "table") or (ns.live and next(ns.live.min)) then
     b = ns.recipeBreakdown(rid, kind)
-    if b and b.usesKept and b.fresh and b.profit then return b.profit, true, b.cost end
+    if b and (b.usesKept or b.usesOwn) and b.fresh and b.profit then return b.profit, true, b.cost, b end
   end
   if r then return r.profit, false, r.cost end
   b = b or ns.recipeBreakdown(rid, kind)               -- the app has none: the estimate, its ages shown in the labels
-  if b and b.profit then return b.profit, true, b.cost end
+  if b and b.profit then return b.profit, true, b.cost, b end
   return nil
+end
+
+-- ── a recipe's materials to the cart ────────────────────────────────────────
+-- A breakdown's reagents as the app writes a craft's: { item, quantity, price limit, how }, how 0 = AH, 1 = vendor, 2 = make it first; and
+-- the items with no known price. The limit on an AH price is the app's rule (ingame/crafting.py HEADROOM: 5% over).
+local HEADROOM = 1.05
+function ns.breakdownMats(b)
+  local mats, unpriced, made = {}, {}, {}
+  local c = ns.char and ns.char()
+  for _, rec in pairs(c and type(c.recipes) == "table" and c.recipes or {}) do
+    if type(rec) == "table" and tonumber(rec.out) then made[tonumber(rec.out)] = true end
+  end
+  for _, l in ipairs(b and b.lines or {}) do
+    -- no price: a part one of your own recipes makes (how 2, no limit), else nothing is known about it
+    if not l.unit and made[l.id] then mats[#mats + 1] = { l.id, l.q, nil, 2 }
+    elseif not l.unit then unpriced[#unpriced + 1] = l.id
+    elseif l.src == "vendor" then mats[#mats + 1] = { l.id, l.q, l.unit, 1 }
+    else mats[#mats + 1] = { l.id, l.q, math.ceil(l.unit * HEADROOM - 1e-6), 0, age = l.age or math.huge } end
+  end
+  return mats, unpriced
+end
+
+-- The materials behind the profit shown for a recipe: the estimate's own, else the app's, else the saved recipe's
+function ns.recipeMats(rid, kind)
+  kind = kind or D.playerKind()
+  local _, est, _, b = ns.recipeProfit(rid, kind)
+  if est and b then return ns.breakdownMats(b) end
+  local ext = type(GoldIntelData) == "table" and type(GoldIntelData.ext) == "table" and GoldIntelData.ext.crafting
+  local h = type(ext) == "table" and ext.v == 1 and type(ext.houses) == "table" and ext.houses[kind]
+  for _, r in ipairs(type(h) == "table" and type(h.rows) == "table" and h.rows or {}) do
+    if r.rid == rid and type(r.m) == "table" then return r.m, {} end
+  end
+  local mats, unpriced = ns.breakdownMats(ns.recipeBreakdown(rid, kind))
+  return mats, unpriced
+end
+
+-- Add q of an item to the cart at house `kind` for a craft, on top of what is planned there (the app's line too, after
+-- a /reload: TAB-PAR-005). One line has one limit, shared by every plan on it: the lower one stays, so neither a flip
+-- nor another craft ends up paying more than it was worked out at.
+function ns.cartAddForCraft(id, q, max, kind)
+  local line = ns.cartLineFor(id, kind)
+  local have = line and line.q or 0
+  -- a line already bought in full has nothing left for its old limit to protect
+  local was = line and ns.cartLeft(line) > 0 and tonumber(line.max) or 0
+  if was > 0 and max and max ~= was then
+    local low = math.min(was, max)
+    ns.print(string.format("%s was already in your cart at up to %s each; this craft allows %s. The lower limit, %s, is kept for both.",
+      ns.itemName(id), ns.money(was), ns.money(max), ns.money(low)))
+    max = low
+  end
+  return ns.cartAddLocal(id, have + q, max, kind, "craft")        -- labelled Crafting materials
+end
+
+-- Add `times` crafts' materials to the cart at house `kind`, on top of what it already plans there. Vendor materials,
+-- parts to make first and materials with no known price (a line without a limit could buy at any price) are said in
+-- chat instead. No AH request. Returns how many lines were added or raised.
+function ns.craftMatsToCart(name, mats, unpriced, times, kind)
+  local buy, vendor, make, none, old = 0, {}, {}, {}, {}
+  for _, m in ipairs(mats or {}) do
+    local id, q, max, how = m[1], m[2] * times, m[3], m[4]
+    if how == 1 then vendor[#vendor + 1] = q .. "x " .. ns.itemName(id)
+    elseif how == 2 then make[#make + 1] = q .. "x " .. ns.itemName(id)
+    elseif q > 0 then
+      ns.cartAddForCraft(id, q, max, kind)
+      if m.age and m.age > D.LIVE_MAX then old[#old + 1] = ns.itemName(id) .. " (" .. (m.age < math.huge and ns.ago(m.age) or "age unknown") .. ")" end
+      buy = buy + 1
+    end
+  end
+  for _, id in ipairs(unpriced or {}) do none[#none + 1] = ns.itemName(id) end
+  if #vendor > 0 then ns.print("From a vendor for " .. times .. "x " .. name .. ": " .. table.concat(vendor, ", ")) end
+  if #make > 0 then ns.print("Make these yourself first: " .. table.concat(make, ", ")) end
+  if #old > 0 then ns.print("Limits set from old prices, check them first: " .. table.concat(old, ", ")) end
+  if #none > 0 then ns.print("Not added, no current price known for them here: " .. table.concat(none, ", ")) end
+  if buy == 0 and #vendor == 0 and #make == 0 and #none == 0 then ns.print(name .. ": no materials to buy.") end
+  return buy
+end
+
+-- The right-click menu of a recipe in the profession window (Blizzard's list and the Gold Intel panel)
+function ns.recipeMenu(rid, name, passive)
+  local kind = D.playerKind()
+  local mats, unpriced = ns.recipeMats(rid, kind)
+  local items = {}
+  if #mats + #unpriced == 0 then
+    items[1] = { text = "No saved materials for this recipe yet", disabled = true }
+  else
+    for _, n in ipairs({ 1, 5, 10, 20 }) do
+      items[#items + 1] = { text = "Add materials to cart: " .. n .. (n == 1 and " craft" or " crafts"),
+                            onClick = function()
+                              if ns.recipeMenuDiag then ns.recipeMenuDiag.clicks = ns.recipeMenuDiag.clicks + 1 end
+                              ns.craftMatsToCart(name, mats, unpriced, n, kind)
+                            end }
+    end
+  end
+  return ns.ui.menu(nil, items, name, passive)
 end
 
 -- Pure: profitable-first rows for the given recipe ids (the app's price, else the in-game breakdown's).
@@ -176,6 +304,8 @@ local function host() return ProfessionsFrame or TradeSkillFrame end
 local function refresh()
   if not panel or not panel:IsShown() then return end
   local C = ns.ui.C
+  local home = D.playerKind()
+  panel.title:SetText("Most profitable · " .. home:sub(1, 1):upper() .. home:sub(2) .. " AH")
   local rows = ns.profRows(learnedIDs())      -- (ids, names): one GetRecipeInfo pass
   local list = {}
   for _, d in ipairs(rows) do
@@ -192,7 +322,7 @@ local function refresh()
     list[#list + 1] = { id = app and app.out ~= 0 and app.out or nil, left = (((r and r.vd and r.vd ~= "ok") or d.est) and "~ " or "") .. d.name,
       right = ns.ui.pnl(d.profit)
         .. (badge ~= "" and ("  " .. badge) or "") .. (d.est and ("  " .. ns.ui.hex(C.muted) .. "est.|r") or ""),
-      tip = tip, hint = "Click to open the recipe", recipe = d.id }
+      tip = tip, hint = "Click to open the recipe. Right-click: materials to the cart", recipe = d.id, name = d.name }
   end
   panel.list:SetRows(list, true)
   panel.list:SetEmptyText(D.ok() and "No priced recipes for this profession yet." or "No price data yet: let the app run, then Save now.")
@@ -215,7 +345,7 @@ local function build()
     win = { label = "Profession panel", minW = 240, minH = 240, maxW = 640, maxH = 1000, anchored = function() return true end,
             onSized = function() if panel and panel:IsShown() then ns.placeProfPanel() end end } })
   f:SetPoint("CENTER")
-  f.list = ui.list(f.body, ui.ROW_H, { onClick = function(d)
+  f.list = ui.list(f.body, ui.ROW_H, { onRightClick = function(d) ns.recipeMenu(d.recipe, d.name) end, onClick = function(d)
     selected = d.recipe
     if C_TradeSkillUI.OpenRecipe then pcall(C_TradeSkillUI.OpenRecipe, d.recipe) end
     refresh()
@@ -252,13 +382,55 @@ end
 
 -- ── profit tags on Blizzard's recipe rows (modern profession window; feature-detected) ──
 local tagged = setmetatable({}, { __mode = "k" })
+-- Right-click on a recipe row: the materials menu. The rows are reused while scrolling, so the recipe is read when
+-- clicked. OnMouseUp, not OnClick: Blizzard's list sets a row's OnClick itself, and its own right-click menu
+-- (favorites) keeps working: if that opened, ours goes under it and doesn't cover it.
+local rowRecipe = setmetatable({}, { __mode = "k" })
+local function blizzardMenu()
+  local ok, m = pcall(function() return Menu.GetManager():GetOpenMenu() end)
+  return ok and type(m) == "table" and m or nil
+end
+local function rowMouseUp(row, button)
+  local r = rowRecipe[row]
+  if button ~= "RightButton" or not r or not r.id then return end
+  if row.IsMouseOver and row:IsMouseOver() == false then return end          -- let go somewhere else
+  local id, name = r.id, r.name
+  C_Timer.After(0, function()
+    local theirs = blizzardMenu()
+    local m = ns.recipeMenu(id, name, theirs ~= nil)
+    ns.recipeMenuDiag = { blizzard = theirs ~= nil, t = GetTime(), clicks = 0 }
+    if theirs then
+      -- under Blizzard's, at a fixed place on the screen: never anchored to Blizzard's menu, which a press closes
+      -- (its frame is released and moves), taking ours with it before the click lands (in-game report 2026-12-17)
+      local ok, x, y = pcall(function()
+        local k = theirs:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        return theirs:GetLeft() * k, theirs:GetBottom() * k
+      end)
+      if ok and type(x) == "number" and type(y) == "number" then
+        local s = m:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        m:ClearAllPoints()
+        m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s, (y - 2) / s)
+      end
+    end
+  end)
+end
+local function noteRow(row, rid, info)
+  local r = rowRecipe[row]
+  if not r then
+    r = {}
+    rowRecipe[row] = r
+    if type(row.HookScript) == "function" then pcall(row.HookScript, row, "OnMouseUp", rowMouseUp) end
+  end
+  r.id, r.name = rid, rid and (type(info.name) == "string" and info.name or ("recipe " .. rid)) or nil
+end
 function ns.tagRecipeRow(row, node)
   if type(row) ~= "table" or type(row.CreateFontString) ~= "function" then return end
   local tag = tagged[row]
-  if not GoldIntelDB.settings.profTags then if tag then tag:SetText("") end return tag end
   local data = node and type(node.GetData) == "function" and node:GetData() or nil
   local info = type(data) == "table" and (data.recipeInfo or data) or nil
   local rid = type(info) == "table" and tonumber(info.recipeID) or nil
+  noteRow(row, rid, info)
+  if not GoldIntelDB.settings.profTags then if tag then tag:SetText("") end return tag end
   local profit, est = nil, nil
   if rid then profit, est = ns.recipeProfit(rid) end
   if not tag then
