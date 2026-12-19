@@ -186,7 +186,8 @@ function T.right_click_on_blizzards_row_fills_the_cart(ns)
   pick(2)                                                                -- 5 crafts
   local c = cart()
   expect(c[10].q == 10 and c[10].max == 63 and c[10].at == "horde" and c[10].g == "craft", "10 herbs, at most 5% over the scan's price")
-  expect(c[30] == nil and contains(MOCK.printed, "From a vendor for 5x App Elixir: 5x Vial"), "the vial is a vendor's")
+  expect(c[30] and c[30].q == 5 and c[30].max == 5 and c[30].g == "craft", "the vendor's vial too, at up to the vendor's price")
+  expect(contains(MOCK.printed, "Vendor materials for 5x App Elixir, in your cart at up to the vendor's price; if the AH has none that cheap, buy them from a vendor %(then remove their cart lines%): 5x Vial"), "and where else to get it")
   row._scripts.OnMouseUp(row, "RightButton"); advance(0.1); pick(1)
   expectEq(cart()[10].q, 12, "a second add goes on top")
   expectEq(#MOCK.calls, calls, "no AH request")
@@ -223,7 +224,7 @@ function T.blizzards_menu_is_not_covered(ns)
   function _G.GoldIntelMenu:IsMouseOver() return true end
   fire("GLOBAL_MOUSE_DOWN")
   _G.GoldIntelMenu.rows[2]:Click()
-  expect(GoldIntelDB.cartAdd and #GoldIntelDB.cartAdd == 1 and ns.recipeMenuDiag.clicks == 1, "added")
+  expect(GoldIntelDB.cartAdd and #GoldIntelDB.cartAdd == 2 and ns.recipeMenuDiag.clicks == 1, "added: herb and vial")
   row._scripts.OnMouseUp(row, "RightButton"); advance(0.1)
   Menu = nil
   function _G.GoldIntelMenu:IsMouseOver() return true end
@@ -343,6 +344,21 @@ function T.many_recipes_stay_fast(ns)
   ns.shell.refresh()
   print(string.format("  perf: Crafting tab recount, 800 recipes: %.1f ms CPU", (os.clock() - t0) * 1000))
   expect(pg.craftList ~= list)
+end
+
+-- A vendor also sells a material the AH is pricing: the cart never pays more than the vendor would
+function T.ah_material_limit_never_above_the_vendor(ns)
+  setup(ns)
+  GoldIntelData.vendor[10] = 62                                 -- the herb: AH 60 (limit 63), a vendor sells it at 62
+  local mats = ns.recipeMats(1, "horde")
+  ns.craftMatsToCart("App Elixir", mats, {}, 1, "horde")
+  local c = {}
+  for _, l in ipairs(GoldIntelDB.cartAdd or {}) do c[l.id] = l end
+  expectEq(c[10].max, 62, "capped at the vendor's price")
+  -- a vendor material whose price is unknown is named, never added without a limit
+  GoldIntelDB.cartAdd = {}
+  ns.craftMatsToCart("Test", { { 99, 2, nil, 1 } }, {}, 1, "horde")
+  expect(#GoldIntelDB.cartAdd == 0 and contains(MOCK.printed, "buy them from a vendor %(then remove their cart lines%): 2x"), "named, not added")
 end
 
 return T

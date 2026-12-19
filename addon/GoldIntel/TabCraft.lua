@@ -210,10 +210,13 @@ local function legMats(r)
   for _, m in ipairs(r.m or {}) do
     local id, q = m[1], math.ceil(m[2] or 0)
     local s = shop[id]
-    if s and s.src == "v" then vendor[#vendor + 1] = q .. "x " .. ns.itemName(id)
-    elseif s and s.src == "a" then addToCart(id, q, s.mx or s.u); added = added + 1 end
+    local max = s and ns.vendorCap(id, s.mx or s.u)
+    if s and s.src == "v" then
+      vendor[#vendor + 1] = q .. "x " .. ns.itemName(id)
+      if max and q > 0 then addToCart(id, q, max); added = added + 1 end
+    elseif s and s.src == "a" then addToCart(id, q, max); added = added + 1 end
   end
-  if #vendor > 0 then ns.print("From a vendor for " .. r.n .. ": " .. table.concat(vendor, ", ")) end
+  if #vendor > 0 then ns.print("Vendor materials for " .. r.n .. ", in your cart at up to the vendor's price; if the AH has none that cheap, buy them from a vendor (then remove their cart lines): " .. table.concat(vendor, ", ")) end
   if added == 0 and #vendor == 0 then ns.print(r.n .. ": nothing to buy on the AH.") end
 end
 
@@ -226,15 +229,28 @@ end
 -- ── shopping list ───────────────────────────────────────────────────────────
 local function toBuy(s) return math.max(0, (s.b or 0) - (s.h or 0)) end
 
+-- One line has one limit, shared by every plan on it: an open line's lower limit stays (KI-52), so the shopping list
+-- never raises what a flip or another craft was worked out at. The quantity is set to what the plan still needs.
+local function sharedLimit(id, max)
+  local line = ns.cartLineFor and ns.cartLineFor(id, ns.data.currentKind())
+  local was = line and ns.cartLeft(line) > 0 and tonumber(line.max) or nil
+  if was and was > 0 and (not max or was < max) then return was end
+  return max
+end
+
 local function allToCart()
   local p = currentPlan(st.sec or {})
   local n, vendor = 0, {}
   for _, s in ipairs(p and p.shop and p.shop.rows or {}) do
     local q = toBuy(s)
-    if q > 0 and s.src == "a" then ns.cartAddLocal(s.item, q, s.mx or s.u); n = n + 1
-    elseif q > 0 and s.src == "v" then vendor[#vendor + 1] = q .. "x " .. ns.itemName(s.item) end
+    local max = sharedLimit(s.item, ns.vendorCap(s.item, s.mx or s.u))
+    if q > 0 and s.src == "a" then ns.cartAddLocal(s.item, q, max); n = n + 1
+    elseif q > 0 and s.src == "v" then
+      vendor[#vendor + 1] = q .. "x " .. ns.itemName(s.item)
+      if max then ns.cartAddLocal(s.item, q, max); n = n + 1 end
+    end
   end
-  if #vendor > 0 then ns.print("From a vendor: " .. table.concat(vendor, ", ")) end
+  if #vendor > 0 then ns.print("Vendor materials, in your cart at up to the vendor's price; if the AH has none that cheap, buy them from a vendor (then remove their cart lines): " .. table.concat(vendor, ", ")) end
   if n == 0 then ns.print("Nothing to buy on the AH for this plan.") end
 end
 

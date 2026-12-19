@@ -119,12 +119,12 @@ function T.mats_add_to_the_cart_and_add_up_without_a_press(ns)
   local n0 = #MOCK.calls
   local line = pg.crafts.lines[1]
   expectEq(line.data.id, "craft:1")
-  line.buttons[1]:Click()                                       -- Mats x5: 5 ore (AH); wood is a vendor item
+  line.buttons[1]:Click()                                       -- Mats x5: 5 ore (AH), 5 wood (vendor)
   line.buttons[1]:Click()                                       -- again: 10
   local q = {}
   for _, c in ipairs(GoldIntelDB.cartAdd or {}) do q[c.id] = c end
   expect(q[2772] and q[2772].q == 10 and q[2772].max == 53, "ore x10 at up to 53c")
-  expect(q[4470] == nil, "vendor wood is not an AH cart line")
+  expect(q[4470] and q[4470].q == 10 and q[4470].max == 38, "vendor wood too, at up to the vendor's 38c")
   expectEq(#MOCK.calls, n0, "no AH request")
   -- the count chip cycles 1 / 5 / 10 / 20
   pg.countChip:Click(); ns.shell.refresh()
@@ -149,12 +149,12 @@ function T.level_plan_for_my_character_with_made_item_values(ns)
   local tip = strip(table.concat(GameTooltip._lines, "\n"))
   expect(tip:find("disenchanted %(expected%) = 3s") and tip:find("needs Enchanting 25") and tip:find("Learn = trainer 6s"), tip)
   expect(tip:find("28.5x = Iron Ore"), tip)
-  -- Mats for a step: the expected crafts rounded up, AH materials only, no press
+  -- Mats for a step: the expected crafts rounded up, vendor materials at up to the vendor's price, no press
   local n0 = #MOCK.calls
   pg.legs.lines[1].buttons[1]:Click()
   local q = {}
   for _, c in ipairs(GoldIntelDB.cartAdd or {}) do q[c.id] = c.q end
-  expect(q[2772] == 82 and q[4470] == nil and #MOCK.calls == n0, "82 ore")
+  expect(q[2772] == 82 and q[4470] == 82 and #MOCK.calls == n0, "82 ore, 82 wood")
   -- the other plan is in the menu
   pg.planChip:Click()
   local m = {}
@@ -173,7 +173,13 @@ function T.shopping_list_one_search_per_press_and_all_to_cart(ns)
   win.bar.main:Click()
   local q = {}
   for _, c in ipairs(GoldIntelDB.cartAdd or {}) do q[c.id] = c.q end
-  expect(q[2772] == 100 and q[4470] == nil and q[4306] == nil, "AH lines still to buy only")
+  expect(q[2772] == 100 and q[4470] == 82 and q[4306] == nil, "lines still to buy, vendor wood too")
+  -- an open line's lower limit stays (KI-52): a flip on the wood at up to 30c isn't raised to the vendor's 38c
+  GoldIntelDB.cartAdd = { { id = 4470, q = 4, max = 30, at = "horde", g = "flip", k = "flip:4470" } }
+  win.bar.main:Click()
+  local w
+  for _, c in ipairs(GoldIntelDB.cartAdd or {}) do if c.id == 4470 then w = c end end
+  expect(w and w.max == 30, "lower limit kept: " .. tostring(w and w.max))
   -- at the AH: the bar searches the next material, one request per press
   fire("AUCTION_HOUSE_SHOW")
   ns.shell.go("TabCraft"); ns.shell.refresh()

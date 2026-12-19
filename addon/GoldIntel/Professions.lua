@@ -226,14 +226,25 @@ function ns.cartAddForCraft(id, q, max, kind)
   return ns.cartAddLocal(id, have + q, max, kind, "craft")        -- labelled Crafting materials
 end
 
--- Add `times` crafts' materials to the cart at house `kind`, on top of what it already plans there. Vendor materials,
--- parts to make first and materials with no known price (a line without a limit could buy at any price) are said in
--- chat instead. No AH request. Returns how many lines were added or raised.
+-- A cart limit for a material a vendor also sells: never more than the vendor's price (buying it there is the fallback).
+-- `max` unchanged when no vendor sells it; nil only when neither is known.
+function ns.vendorCap(id, max)
+  local vb = D.vendorBuy(id)
+  if type(vb) == "number" and vb > 0 and (not max or max > vb) then return vb end
+  return max
+end
+
+-- Add `times` crafts' materials to the cart at house `kind`, on top of what it already plans there. Materials a vendor
+-- sells go in too, at up to the vendor's price (the AH is sometimes cheaper; else buy them from the vendor), and no AH
+-- line pays more than a vendor would. Parts to make first and materials with no known price (a line without a limit
+-- could buy at any price) are said in chat instead. No AH request. Returns how many lines were added or raised.
 function ns.craftMatsToCart(name, mats, unpriced, times, kind)
   local buy, vendor, make, none, old = 0, {}, {}, {}, {}
   for _, m in ipairs(mats or {}) do
-    local id, q, max, how = m[1], m[2] * times, m[3], m[4]
-    if how == 1 then vendor[#vendor + 1] = q .. "x " .. ns.itemName(id)
+    local id, q, max, how = m[1], m[2] * times, ns.vendorCap(m[1], m[3]), m[4]
+    if how == 1 and q > 0 then
+      vendor[#vendor + 1] = q .. "x " .. ns.itemName(id)
+      if max then ns.cartAddForCraft(id, q, max, kind); buy = buy + 1 end
     elseif how == 2 then make[#make + 1] = q .. "x " .. ns.itemName(id)
     elseif q > 0 then
       ns.cartAddForCraft(id, q, max, kind)
@@ -242,7 +253,7 @@ function ns.craftMatsToCart(name, mats, unpriced, times, kind)
     end
   end
   for _, id in ipairs(unpriced or {}) do none[#none + 1] = ns.itemName(id) end
-  if #vendor > 0 then ns.print("From a vendor for " .. times .. "x " .. name .. ": " .. table.concat(vendor, ", ")) end
+  if #vendor > 0 then ns.print("Vendor materials for " .. times .. "x " .. name .. ", in your cart at up to the vendor's price; if the AH has none that cheap, buy them from a vendor (then remove their cart lines): " .. table.concat(vendor, ", ")) end
   if #make > 0 then ns.print("Make these yourself first: " .. table.concat(make, ", ")) end
   if #old > 0 then ns.print("Limits set from old prices, check them first: " .. table.concat(old, ", ")) end
   if #none > 0 then ns.print("Not added, no current price known for them here: " .. table.concat(none, ", ")) end
