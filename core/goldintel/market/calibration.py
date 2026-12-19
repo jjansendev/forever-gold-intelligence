@@ -6,7 +6,9 @@ The addon (0.10.7+) records your auctions with their auction ids every time an a
 
   outcome   from your mail: the sale, expiry or cancellation mail for the same character, item and
             stack size in the time the auction could have ended (sale money arrives ~1 h after the
-            sale); or "sold" when the addon saw it sold with the money waiting in the mailbox
+            sale); or "sold" when the addon saw it sold with the money waiting in the mailbox. A sale
+            mail read after that (KI-25) is still linked to such an auction, which then takes the
+            mail's time (outcome_source 'mail')
   evidence  the Blizzard snapshots carry the same id (bz:<auction id>): the last snapshot it was in,
             its time-left bucket and price against the cheapest listing there, and the next
             snapshot without it. The classifier's verdict for it (market/lifecycle.py rules):
@@ -40,6 +42,9 @@ MIN_SHARE_LISTED_H = 24.0        # hours you had it listed
 SHARE_CLAMP = (0.02, 0.9)
 SHARE_WINDOW_DAYS = 14
 SALE_MAIL_DELAY_MS = 65 * 60_000  # sale money arrives about an hour after the sale
+# in-game mail is kept at most 30 days, so a sale mail for an addon-sold auction older than this can no
+# longer arrive (KI-26): such tracks keep the addon's time and stop widening the mail look-back
+LATE_LOOKBACK_MS = 31 * 86_400_000
 SLACK_MS = 10 * 60_000            # mail times are +-1 min; saves are minutes apart
 EXPIRY_TOL_MS = 45 * 60_000       # an expiry mail must arrive this close to the auction's end
 DURATIONS_S = tuple(h * 3600 for h in (2, 8, 12, 24, 48))   # both C-01 outcomes (2/8/24 h or 12/24/48 h)
@@ -189,7 +194,9 @@ def _write(repo: SQLiteRepository, what: str, sql: str, rows: list[tuple], befor
 
 # ── outcomes from mail ───────────────────────────────────────────────────────────────────────────
 def _expected_end(a: dict) -> int | None:
-    if a["last_active"] is not None and a["time_left_s"] is not None:
+    """When the auction ends, from its last active sighting; None when unknown. A time left of 0 is the
+    addon's "no value" fallback (AHButton.lua), not "ends now" (KI-30), as in _post_time (KI-24)."""
+    if a["last_active"] is not None and a["time_left_s"] is not None and a["time_left_s"] > 0:
         return a["last_active"] + a["time_left_s"] * 1000
     return None
 
@@ -204,14 +211,25 @@ def _candidate_cost(a: dict, m: dict) -> float | None:
     if a["seen_sold"]:
         end = a["last_seen"] + SALE_MAIL_DELAY_MS + SLACK_MS
     else:
-        end = (end_auction if end_auction is not None else a["first_seen"] + 24 * 3_600_000) + SALE_MAIL_DELAY_MS + SLACK_MS
+        # unknown end: the longest listing length in force (not a fixed 24 h, which cut a 48 h listing off)
+        longest_end = a["first_seen"] + max(DURATIONS_S) * 1000
+        end = (end_auction if end_auction is not None else longest_end) + SALE_MAIL_DELAY_MS + SLACK_MS
     if a["gone_at"] is not None:
         end = min(end, a["gone_at"] + SALE_MAIL_DELAY_MS + SLACK_MS)
     if not (start <= t <= end):
         return None
     if kind == "expired":
         if end_auction is None:
-            return None
+            # KI-30: end unknown: no 45 min test; the longest listing length and the snapshots bracket the
+            # removal. Costlier than any known-end fit (> EXPIRY_TOL_MS), so those claim their mails first.
+            if t > a["first_seen"] + max(DURATIONS_S) * 1000 + SLACK_MS:
+                return None
+            lo, hi = a["snap_last_at"], a["snap_gone_at"]
+            if (lo is not None and t < lo - SLACK_MS) or (hi is not None and t > hi + SLACK_MS):
+                return None
+            out = max(0, lo - t) if lo is not None else 0
+            out += max(0, t - hi) if hi is not None else 0
+            return EXPIRY_TOL_MS + 1 + out
         cost = abs(t - end_auction)
         if cost > EXPIRY_TOL_MS:
             return None
@@ -232,13 +250,56 @@ def _candidate_cost(a: dict, m: dict) -> float | None:
     return cost
 
 
+def _exact_price(a: dict, m: dict) -> bool:
+    return m["gross"] is not None and m["gross"] in (a["buyout"], a["buyout"] * a["quantity"])
+
+
+def _late_sale_links(tracks: list[dict], mails: list[dict], now: int) -> list[tuple]:
+    """KI-25: tracks the addon saw sold earlier (outcome_source 'addon', no mail) paired with a sale mail
+    read later: the mail gives the sale its real time. Only an unambiguous pair is linked: when several
+    tracks fit one mail (or several mails one track) the exact gross/buyout match decides, else nothing."""
+    by: dict[tuple, list] = {}
+    for m in mails:
+        by.setdefault((m["character_id"], m["item_id"], m["quantity"]), []).append(m)
+    fits_m: dict[int, list] = {}
+    fits_a: dict[int, list] = {}
+    for a in tracks:
+        for m in by.get((a["character_id"], a["item_id"], a["quantity"]), ()):
+            if m["market_id"] and a["market_id"] and m["market_id"] != a["market_id"]:
+                continue
+            if _candidate_cost(a, m) is not None:
+                fits_m.setdefault(m["mail_id"], []).append(a)
+                fits_a.setdefault(a["auction_id"], []).append(m)
+
+    def narrow(items: list, other: dict, price) -> list:
+        exact = [x for x in items if price(x, other)]
+        return items if len(items) == 1 else exact
+
+    out = []
+    for m in mails:
+        cands = narrow(fits_m.get(m["mail_id"], []), m, lambda a, mm: _exact_price(a, mm))
+        if len(cands) != 1:
+            continue
+        a = cands[0]
+        back = narrow(fits_a[a["auction_id"]], a, lambda mm, aa: _exact_price(aa, mm))
+        if len(back) == 1 and back[0]["mail_id"] == m["mail_id"]:
+            out.append((m["occurred_at"], m["mail_id"], now, a["auction_id"]))
+    return out
+
+
 def match_outcomes(repo: SQLiteRepository, now: int) -> int:
     """Link tracked auctions without an outcome to their sale / expiry / cancellation mail
-    (one mail per auction; the closest fits are taken first)."""
+    (one mail per auction; the closest fits are taken first). A second pass offers the sale mails left
+    over to auctions the addon saw sold earlier (outcome_source 'addon', no mail): a unique fit makes
+    the mail the outcome source and re-dates the sale to the mail time (KI-25)."""
     open_ = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome IS NULL")]
-    if not open_:
+    # seen sold by the addon in an earlier run, its sale mail not linked yet (KI-25), within the mail's life (KI-26)
+    late = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome='sold' "
+                                        "AND outcome_source='addon' AND mail_id IS NULL AND last_seen>=?",
+                                        (now - LATE_LOOKBACK_MS,))]
+    if not open_ and not late:
         return 0
-    since = min(a["first_seen"] for a in open_) - SLACK_MS
+    since = min(a["first_seen"] for a in open_ + late) - SLACK_MS
     mails = [dict(r) for r in repo.query(
         """SELECT mail_id, character_id, kind, occurred_at, market_id, item_id, quantity, gross FROM auction_mail
            WHERE kind IN ('sale','expired','cancelled') AND occurred_at>=? AND item_id IS NOT NULL
@@ -268,11 +329,15 @@ def match_outcomes(repo: SQLiteRepository, now: int) -> int:
     for a in open_:
         if a["auction_id"] not in used_a and a["seen_sold"]:
             by_addon.append((a["last_seen"], now, a["auction_id"]))
+    relink = _late_sale_links(late, [m for m in mails if m["kind"] == "sale" and m["mail_id"] not in used_m], now)
     _write(repo, "calibration: outcomes", "UPDATE own_auction_track SET outcome=?, outcome_source='mail', outcome_at=?, "
            "mail_id=?, updated_at=? WHERE auction_id=?", by_mail)
+    _write(repo, "calibration: late sale mails", "UPDATE own_auction_track SET outcome_source='mail', outcome_at=?, "
+           "mail_id=?, updated_at=? WHERE auction_id=? AND outcome='sold' AND outcome_source='addon' "
+           "AND mail_id IS NULL", relink)
     _write(repo, "calibration: outcomes", "UPDATE own_auction_track SET outcome='sold', outcome_source='addon', "
            "outcome_at=?, updated_at=? WHERE auction_id=?", by_addon)
-    return len(by_mail) + len(by_addon)
+    return len(by_mail) + len(by_addon) + len(relink)
 
 
 # ── fitting ──────────────────────────────────────────────────────────────────────────────────────
@@ -378,9 +443,11 @@ def candidate_durations(repo=None) -> tuple[tuple[int, ...], str]:
 def _post_time(a: dict, durations_s: tuple[int, ...] = DURATIONS_S) -> int:
     """When the auction was posted: first seen + (time left then - its listing length), the listing length
     being the shortest candidate that holds that much time left. More time left than the longest candidate:
-    not a known length, so first seen (never a post time after it was seen)."""
+    not a known length, so first seen (never a post time after it was seen). No time left, or 0 or less, is
+    "unrecorded", not "about to expire": the addon writes 0 when the client gave no timeLeftSeconds
+    (AHButton.lua `tonumber(a.timeLeftSeconds) or 0`), and alerts.auction_ends reads 0/None the same way (KI-24)."""
     tl = a["first_time_left_s"]
-    if tl is None:
+    if tl is None or tl <= 0:
         return a["first_seen"]
     dur = next((d for d in durations_s if d >= tl), None)
     if dur is None:

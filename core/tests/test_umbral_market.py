@@ -277,7 +277,7 @@ def test_the_dashboard_gets_the_credit_and_item_link_pattern(monkeypatch):
     assert st["market_source"]["source"] == "umbral"
     assert st["market_source"]["credit"] == {"text": "Data by Umbral Market", "url": "https://umbralmarket.com/forever"}
     assert "modelled" in st["market_source"]["depth_note"]
-    js = (Path(__file__).resolve().parents[2] / "web" / "app.js").read_text()
+    js = (Path(__file__).resolve().parents[2] / "web" / "app.js").read_text(encoding="utf-8")
     assert "umbralCredit()" in js and "https://umbralmarket.com/forever/item/" in js and 'rel: "noopener noreferrer"' in js
 
 
