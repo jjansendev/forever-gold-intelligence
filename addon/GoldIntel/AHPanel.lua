@@ -637,6 +637,8 @@ function ns.cartNoteBought(id, qty, sx)
       left = left - take
     end
   end
+  -- the Auctionator shopping list made from the cart follows: its line for this item is lowered or taken off
+  if ns.atrCart and ns.atrCart.noteBought then pcall(ns.atrCart.noteBought, id) end
 end
 -- Units of an item bought on "To disenchant" cart lines that this character hasn't disenchanted yet (its
 -- Disenchant Tracker records of that item): the Sell tab holds them back, tooltips and the cart say so.
@@ -1608,7 +1610,7 @@ function BZ.hookFrames()
     end
     id = id or (A.target and A.target.id)
     local q = BZ.readQuantity()
-    if id and q and q > 0 then BZ.pending = { id = id, qty = q, t = GetTime() } end
+    if id and q and q > 0 then BZ.pending = { id = id, qty = q, t = GetTime(), via = "blizzard" } end
   end)
   local q = quantityInput(c)
   local box = q and type(q.InputBox) == "table" and q.InputBox or nil
@@ -1617,6 +1619,20 @@ function BZ.hookFrames()
   end
 end
 ns.on("AUCTION_HOUSE_SHOW", function() BZ.hookFrames() end)
+
+-- Any commodity purchase confirmed outside Gold Intel's own Buy (Auctionator's buy dialog, Blizzard's confirm,
+-- another addon) is noted here: a post-hook that only records the item and quantity confirmed. It sends nothing
+-- and adds no request; COMMODITY_PURCHASE_SUCCEEDED (which carries no item) then counts it toward the cart through
+-- BZ.commodityBought. Gold Intel's own confirm reaches this hook too: Selling.lua's handler clears it for its own buy.
+if hooksecurefunc and type(C_AuctionHouse) == "table" and type(C_AuctionHouse.ConfirmCommoditiesPurchase) == "function" then
+  if pcall(hooksecurefunc, C_AuctionHouse, "ConfirmCommoditiesPurchase", function(id, qty)
+    id, qty = num(id), num(qty)
+    if not id or not qty or qty <= 0 then return end
+    local p = BZ.pending
+    local via = (p and p.id == id and GetTime() - p.t <= 120 and p.via) or "other"
+    BZ.pending = { id = id, qty = qty, t = GetTime(), via = via }
+  end) then BZ.hooks.confirm = true end
+end
 
 -- a commodity bought with Blizzard's Buy button (Selling.lua's handler calls this when the purchase
 -- wasn't Gold Intel's own): counted for a cart line at this house; true when counted
@@ -1632,7 +1648,8 @@ function BZ.commodityBought()
   if A.target and A.target.id == p.id and A.target.want then A.target.want = math.max(0, A.target.want - p.qty) end
   local left = ns.cartLeft(line)
   if ns.sell then
-    ns.sell.message = string.format("Bought %dx %s in Blizzard's window: counted toward your cart (%s).", p.qty, ns.itemName(p.id),
+    ns.sell.message = string.format("Bought %dx %s %s: counted toward your cart (%s).", p.qty, ns.itemName(p.id),
+      p.via == "blizzard" and "in Blizzard's window" or "outside Gold Intel (Auctionator or another window)",
       left > 0 and (left .. " left") or "line done")
   end
   if ns.markDirty then pcall(ns.markDirty, "cart") end

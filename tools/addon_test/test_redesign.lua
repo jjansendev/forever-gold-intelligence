@@ -57,17 +57,18 @@ end
 -- ── 1. palette ─────────────────────────────────────────────────────────────
 function T.palette_is_the_apps_tokens(ns)
   local C = ns.ui.C
-  local want = { bg = "0B0E13", header = "11161E", panel = "171D27", raised = "1D2531", border = "2A3442", text = "E8EDF4",
-                 muted = "9AA7B7", dim = "8290A2", gold = "D6AA55", good = "35C98B", bad = "F57878", warn = "E8B75A", info = "69A9E8",
+  -- the classic, game-inspired palette (0.28): warm dark stone, parchment text and the game's own gold (FFD100)
+  local want = { bg = "0E0A06", header = "18110A", panel = "1D160E", raised = "2A2015", border = "4B3B24", text = "F4EBD8",
+                 muted = "C8B99A", dim = "A89A7C", gold = "FFD100", good = "47D16C", bad = "FF6F61", warn = "F0923E", info = "6FB8F5",
                  -- the same values as web/app.css (tools/ui_contrast.py checks the pair list too): line = --border,
                  -- btn = --raised, btnHover = --raised-2
-                 line = "2A3442", btn = "1D2531", btnHover = "253040" }
+                 line = "4B3B24", btn = "2A2015", btnHover = "37291A" }
   for k, hex in pairs(want) do
     expect(C[k] and same(C[k], hex), "ui.C." .. k .. " is #" .. hex)
     expectEq(C[k][4], 1, k .. " is opaque")
   end
-  expectEq(ns.ui.hex(C.gold), "|cffd6aa55")
-  expectEq(ns.ui.hex(C.good), "|cff35c98b")
+  expectEq(ns.ui.hex(C.gold), "|cffffd100")
+  expectEq(ns.ui.hex(C.good), "|cff47d16c")
   -- the trust badge and chat lines use the same palette
   expectEq(ns.data.BADGE_GOOD, ns.ui.hex(C.good))
   expectEq(ns.data.BADGE_WARN, ns.ui.hex(C.warn))
@@ -82,11 +83,16 @@ function T.window_border_is_neutral_and_gold_marks_the_active_page(ns)
   local C = ns.ui.C
   open(ns, "Home")
   local f = GoldIntelFrame
+  -- the classic frame: a black outer edge with the bronze trim one pixel inside it; never the bright gold
   expectEq(#f.edges, 4, "four border edges")
   for _, t in ipairs(f.edges) do
-    expect(same(t._color, "2A3442") and t._color[4] == 1, "the window border is the neutral border colour")
+    expect(same(t._color, "000000") and t._color[4] == 1, "the outer edge is black")
   end
-  expect(not same(C.border, "D6AA55"), "not gold")
+  expectEq(#f.trim, 4, "four trim edges")
+  for _, t in ipairs(f.trim) do
+    expect(same(t._color, "8A6A2E") and t._color[4] == 1, "the trim is the bronze trim colour")
+  end
+  expect(not same(C.trim, "FFD100") and not same(C.border, "FFD100"), "not the accent gold")
   -- the sidebar: one active row (Home), bright; the others muted
   local active = 0
   for _, b in ipairs(f.nav.buttons) do
@@ -94,7 +100,7 @@ function T.window_border_is_neutral_and_gold_marks_the_active_page(ns)
       active = active + 1
       expectEq(b.key, "Home")
       expect(b.label._textColor[1] == C.text[1], "the active page's name is bright")
-      expect(b.edge:IsShown() and same(b.edge._color, "D6AA55"), "with the gold marker")
+      expect(b.edge:IsShown() and same(b.edge._color, "FFD100"), "with the gold marker")
     else
       expect(b.label._textColor[1] == C.muted[1], b.key .. " is muted")
       expect(not b.edge:IsShown(), b.key .. " has no marker")
@@ -135,7 +141,8 @@ function T.no_stray_hard_coded_colours(ns)
   local style = {}
   for src in io.lines(ADDON_DIR .. "/Style.lua") do style[#style + 1] = src end
   local text = table.concat(style, "\n")
-  expect(text:find("f.edges = border(f, C.border)", 1, true), "ui.window draws its border in C.border")
+  expect(text:find("f.edges = border(f, C.edge)", 1, true) and text:find("f.trim = ui.inset(f, 1, C.trim)", 1, true),
+    "ui.window draws the classic frame from the palette")
   expect(not text:find("0%.83, *0%.69, *0%.22"), "no old gold in Style.lua")
 end
 
@@ -481,8 +488,8 @@ function T.tabs_have_one_clear_active_state(ns)
     expectEq(b.active, on)
     expectEq(b.underline:IsShown(), on, "the gold marker only under the active tab")
     expectEq(b.bg:IsShown(), on, "the raised background only behind the active tab")
-    expectEq(b.label._textColor[1], on and C.text[1] or C.muted[1], "bright when active, muted otherwise")
-    expect(same(b.underline._color, "D6AA55"), "the marker is the gold accent")
+    expectEq(b.label._textColor[1], on and C.gold[1] or C.muted[1], "the game's gold when active, muted otherwise")
+    expect(same(b.underline._color, "FFD100"), "the marker is the gold accent")
   end
   -- hover brightens an inactive tab and leaves the active one alone
   local b1 = bar.buttons[1]

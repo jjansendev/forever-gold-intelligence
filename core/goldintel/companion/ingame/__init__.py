@@ -31,7 +31,7 @@ from types import ModuleType
 log = logging.getLogger("goldintel.ingame")
 
 # The four planned tabs (P5-02..05); a module with another name is still found by pkgutil when not frozen.
-KNOWN = ("auctions", "crafting", "deals", "intel")
+KNOWN = ("auctions", "crafting", "deals", "demand", "intel")
 DEFAULT_BUDGET = 48 * 1024          # rendered Lua bytes per section before a warning (the game parses the file at /reload)
 HARD_FACTOR = 2                     # over BUDGET x this: the section is refused (err = "too large")
 TOTAL_BUDGET = 256 * 1024           # all sections together: warning only

@@ -139,6 +139,11 @@ function ns.tooltipLines(itemID, stack, link)
     end
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
   end
+  -- a demand jump at this house (the app's estimate; it can be sellers reposting, the app's page says so)
+  if s.tooltipDemand then
+    local j = D.demandJump(itemID, kind)
+    if j then table.insert(lines, { "Demand rising (est.)", D.demandText(j) }) end
+  end
   if not e or not (e.mv or e.min) then
     -- no current app price for it: what is known in game (a search this visit, Auctionator's last scan)
     local add = ns.fallbackLines(itemID, stack, kind, #lines > 0)

@@ -267,6 +267,32 @@ def test_umbral_sync_per_house_hourly_with_user_agent(monkeypatch):
     assert [u for u, _ in net.calls if "/items?" in u]
 
 
+def test_umbral_new_scan_picked_up_within_minutes_but_never_twice_an_hour(monkeypatch):
+    # Umbral rescans often; the index (one small request per region) is read every 5 minutes, so a new scan is
+    # downloaded at the first tick after the house's hourly limit has passed, not up to half an hour later
+    assert xs.UMBRAL_INDEX_EVERY_MS == 5 * 60_000 and xs.WORKER_EVERY_S == 300
+    repo = _repo(monkeypatch)
+    _on(repo)
+    net = FakeNet()
+    xs.run_once(repo, http(net), NOW)
+    items = lambda: [u for u, _ in net.calls if "/items?" in u]       # noqa: E731
+    index = lambda: [u for u, _ in net.calls if "/houses" in u]       # noqa: E731
+    # 4 minutes on: the index is still fresh, nothing is asked
+    net.calls.clear()
+    xs.run_once(repo, http(net), NOW + 4 * 60_000)
+    assert net.calls == []
+    # a new scan at Umbral 20 minutes on: the index is read, but the house waits for its hour (terms)
+    net.houses = houses_doc(scanned=SCANNED_S + 1200)
+    net.calls.clear()
+    xs.run_once(repo, http(net), NOW + 20 * 60_000)
+    assert index() and not items()
+    # the first 5-minute tick after the hour downloads it
+    net.calls.clear()
+    xs.run_once(repo, http(net), NOW + H + 5 * 60_000)
+    assert len(items()) == 1
+    assert xs.status(repo, NOW + H + 5 * 60_000)["sources"]["umbral"]["cadence"].startswith("index checked every 5 minutes")
+
+
 def test_umbral_rate_limit_stops_requests_and_shows_in_data_health(monkeypatch):
     from goldintel.sources.pipeline_health import health
     repo = _repo(monkeypatch)

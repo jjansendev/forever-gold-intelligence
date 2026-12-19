@@ -64,9 +64,11 @@ NEVER_PUBLISH = ("external_sales", "umbral_item", "foreverah_item", "foreverah_d
 
 
 UMBRAL_HOUSE_EVERY_MS = 3_600_000           # terms: at most one request per house per hour
-UMBRAL_INDEX_EVERY_MS = 600_000             # the /houses index: at most every 10 minutes
+UMBRAL_INDEX_EVERY_MS = 300_000             # the /houses index (one small request per region): at most every 5 minutes,
+                                            # so a new house scan is seen within about 5 minutes of Umbral publishing it
 TSM_EVERY_MS = 24 * 3_600_000               # region figures change daily: at most one download a day
-WORKER_EVERY_S = 1800
+WORKER_EVERY_S = 300                        # every source below keeps its own limit (Umbral items hourly per house,
+                                            # TSM daily, Forever AH hourly): a short tick only shortens the wait for new data
 KEEP_DAYS = 35                              # like the other dailies (maintenance._tail_prune_rows)
 MAX_BAD_ROW_SHARE = 0.10                    # more bad rows than this: the whole file is refused (a format change)
 FAILURES_KEEP = 20
@@ -452,7 +454,7 @@ def _save_attribution(repo: SQLiteRepository, source: str, doc: dict, now: int) 
 
 
 def sync_umbral(repo: SQLiteRepository, http: HttpClient, now: int, force: bool = False) -> dict:
-    """One cycle: the /houses index per region (at most every 10 min), then each wanted house whose data moved on
+    """One cycle: the /houses index per region (at most every 5 min), then each wanted house whose data moved on
     and that was not fetched in the last hour (the terms' limit, even when forced)."""
     st = _state(repo)
     us = st["umbral"]
@@ -656,7 +658,7 @@ def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | 
     if not cfg["any"]:
         return out
     # retries=0 (0.26.0 review M4): one attempt per request. A 429 sets blocked_until and an error is recorded; the
-    # worker's hourly cadence is the retry, so a house is never asked twice within the hour (Umbral's terms)
+    # per-house hourly limit is the retry, so a house is never asked twice within the hour (Umbral's terms)
     http = http or HttpClient(timeout=90, retries=0, max_wait_s=30)
     with _lock:
         if cfg["umbral"]:
@@ -667,7 +669,8 @@ def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | 
 
 
 class ExternalSalesWorker:
-    """Hourly cycle on its own thread (workers/start.py). Settings changes wake it (trigger)."""
+    """A 5-minute cycle on its own thread (workers/start.py); each source keeps its own limits. Settings changes wake it
+    (trigger)."""
 
     def __init__(self, db_path: str, every_s: float = WORKER_EVERY_S, first_delay_s: float = 120) -> None:
         self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s
@@ -762,7 +765,8 @@ def status(repo: SQLiteRepository, now: int | None = None) -> dict:
                                     for a, p in parts.items()},
             "failing": failing, "blocked_until": sst.get("blocked_until"), "message": sst.get("message"),
             "credit": CREDITS[s], "attribution": repo.get_setting(ATTR[s], None), "terms": TERMS[s],
-            "cadence": ("hourly per house you trade on (one request per house an hour, only when Umbral has new data)"
+            "cadence": ("index checked every 5 minutes; each house you trade on downloaded as soon as Umbral has new data, "
+                         "at most once an hour per house (its terms)"
                         if s == "umbral" else "daily (the region file; the realm file too when tsm.realm_slug is set)"),
             "scope": ("sold per day: per house; sale rate and average sale price: region" if s == "umbral"
                       else "region (realm when a realm slug is set)")}

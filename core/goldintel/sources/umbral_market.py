@@ -36,6 +36,7 @@ import math
 from typing import Any
 
 from ..db.repository import SQLiteRepository
+from ..market.history import STALE_AFTER_MS
 from ..ingest.parsers import ParseError
 from ..models import ObservationIn, ParsedBatch, Rejection
 
@@ -45,7 +46,8 @@ SOURCE = "umbral"
 SETTING = "market.source"                    # "blizzard" (default) | "umbral"
 ADDON_FILE = "umbral.addon_file"             # default true: the game file carries these prices WITH the credit the
 #                                              addon prints (datafile out["src"]); false keeps them out of the file
-KEEP_BATCHES = 3                             # newest summary snapshots kept per market
+KEEP_BATCHES = 4                             # newest summary snapshots kept per market: 4, because confidence's sample
+#                                              factor needs 4 snapshots in 24 h to reach 1.0 (market/history.confidence)
 FLOOR_FRACTION = 0.15                        # Umbral's mkt and Gold Intel's market value: cheapest 15% of units
 HISTORY_EVERY_MS = 6 * 3_600_000             # daily values change once a day: every 6 h is plenty (terms allow 1/h)
 DEPTH_NOTE = ("summary from Umbral Market: the lowest price, units listed and market value are theirs; how prices "
@@ -323,7 +325,7 @@ def item_view(repo: SQLiteRepository, item_id: int, now: int, days: int = 400) -
         h["my_scan"], h["my_scan_at"] = (a["price"], a["scanned_at"]) if a else (None, None)
         pts = next((x["points"] for x in history if x["market_id"] == h["market_id"]), [])
         h["chg7"], h["chg30"] = _change(pts, h["mkt"], now, 7), _change(pts, h["mkt"], now, 30)
-        h["stale"] = bool(h["scanned_at"]) and now - h["scanned_at"] > 3 * 3_600_000
+        h["stale"] = bool(h["scanned_at"]) and now - h["scanned_at"] > STALE_AFTER_MS[SOURCE]
         if h["sold_per_day"] is not None:
             h["demand_external"] = "house"             # TSM's per-house figure via Umbral: the dashboard marks it
     return {"item_id": int(item_id), "item_key": key, "url": f"https://umbralmarket.com/forever/item/{int(item_id)}",
@@ -557,7 +559,7 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
             r["demand_external"] = "house" if r["sold_per_day"] is not None else None
     return {"market_id": market_id, "rows": rows, "total": total, "house_items": meta["n"], "limit": limit,
             "offset": offset, "sort": sort, "dir": direction.lower(), "scanned_at": meta["scanned_at"],
-            "fetched_at": meta["fetched_at"], "stale": age is not None and age > 3 * 3_600_000,
+            "fetched_at": meta["fetched_at"], "stale": age is not None and age > STALE_AFTER_MS[SOURCE],
             "cut": cut, "classes": classes, "source": FAH_MODE if fah_mode else SOURCE,
             "labels": ({"mkt": "10th percentile (Forever AH)", "med": "median (Forever AH)", "minp": "lowest (Forever AH)",
                         "chg24": "median change over 24 h (Forever AH)"} if fah_mode else {}),

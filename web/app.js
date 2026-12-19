@@ -377,13 +377,37 @@ async function api(path, opts = {}) {
   } else if (method !== "GET" && !KEEPS_CACHE.test(path)) {
     clientCacheClear();
   }
+  // the same read already on its way (the Desk, its strip and the deal badge ask for some pages at once): one
+  // request, each caller gets its own copy. Only while the page that started it is still the page shown.
+  const share = method === "GET" && !opts.body && opts.timeout === undefined;
+  const fkey = path + (opts.page === false ? "\u0001free" : "");
+  if (share) {
+    const f = inFlight.get(fkey);
+    if (f && !f.done && f.page === pageAbort.signal && !f.page.aborted) { f.wanted = true; return structuredClone(await f.snap); }
+  }
   const meta = {};
-  const data = await apiFetch(path, { ...opts, meta });
+  const p = apiFetch(path, { ...opts, meta });
+  if (share) {
+    // the copy for those who joined is taken before the first caller gets the answer (and may change it); none
+    // is taken when nobody joined
+    const entry = { page: pageAbort.signal, wanted: false, done: false };
+    const settle = () => { entry.done = true; if (inFlight.get(fkey) === entry) inFlight.delete(fkey); };
+    entry.snap = p.then((d) => { settle(); return entry.wanted ? structuredClone(d) : null; }, (e) => { settle(); throw e; });
+    entry.snap.catch(() => {});
+    inFlight.set(fkey, entry);
+  }
+  const data = await p;
   if (cacheable) {
     if (clientCache.size > 80) clientCache.delete(clientCache.keys().next().value);
     clientCache.set(path, { ver, at: Date.now(), built: meta.builtAt, data: structuredClone(data) });
   }
   return data;
+}
+const inFlight = new Map();
+// Pages read before the first /api/version answer were kept under no version ("null"): once the version is known
+// they belong to it, so the first revisit of the start page is served from memory instead of asking again.
+function clientCacheAdopt(ver) {
+  for (const e of clientCache.values()) if (e.ver === "null") e.ver = ver;
 }
 // Every `age` / `age_s` (seconds since the price was seen) in a page, moved on by `secs` (GB-039). The
 // server does the same for its cached copies when it serves them (api/ages.py; their build time comes
@@ -2211,7 +2235,7 @@ async function pollVersion() {
   bootSeen = v.boot || bootSeen;
   updUnreachable = 0;
   paintUpdateState(v.app_update_state);
-  if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); paintAppUpdate(); return; }
+  if (seen === null) { seen = { game: v.game, market: v.market }; clientCacheAdopt(JSON.stringify(seen)); paintDealBadge(); paintAppUpdate(); return; }
   if (++pollCount % 12 === 0) paintDealBadge();          // about once a minute
   if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub hourly, and again when the app opens)
   const gameChanged = v.game !== seen.game, marketChanged = v.market !== seen.market;
@@ -3199,10 +3223,12 @@ route("umbral", "Market list", async () => {
 });
 
 route("item", "Item market analysis", async (key) => {
+  // the item's signals (one request): the Demand card's plain-sentence explanation and the estimates card below.
+  // Asked at the same time as the item itself, not after it (a failure is handled where it is awaited)
+  const sigP = itemSignalsReq(key);
+  sigP.catch(() => {});
   const d = await api("/api/items/" + encodeURIComponent(key) + "?" + mq("&days=365"));
   const a = d.analysis, m = d.meta || {};
-  // the item's signals (one request): the Demand card's plain-sentence explanation and the estimates card below
-  const sigP = itemSignalsReq(key);
   // AH depth ladder under the buy plan (the side panel's component): the latest scan's price levels, your buy limit
   // drawn as a line, the units your quantity takes marked
   const bp = buyPlanBlock(d, key, a.name || m.name, { max: 14, noWatch: true });

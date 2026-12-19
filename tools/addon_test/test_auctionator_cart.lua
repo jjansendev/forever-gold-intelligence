@@ -62,6 +62,18 @@ local function mockAuctionator(opts)
     for i, s in ipairs(strings) do copy[i] = opts.tamper and opts.tamper(i, s) or s end
     st.lists[name] = copy
   end
+  function v1.DeleteShoppingListItem(id, name, str)
+    log("DeleteShoppingListItem", name)
+    local l = st.lists[name] or error("List does not exist: " .. name)
+    for i, s in ipairs(l) do if s == str then table.remove(l, i); return end end
+    error("Item does not exist: " .. tostring(str))
+  end
+  function v1.AlterShoppingListItem(id, name, old, new)
+    log("AlterShoppingListItem", name)
+    local l = st.lists[name] or error("List does not exist: " .. name)
+    for i, s in ipairs(l) do if s == old then l[i] = new; return end end
+    error("Item does not exist: " .. tostring(old))
+  end
   v1.GetAuctionPriceByItemID = function() end
   v1.GetAuctionAgeByItemID = function() end
   v1.RegisterForDBUpdate = function() end
@@ -347,8 +359,8 @@ T.success_says_which_house_and_warns_about_the_limit_and_the_cart = guard(functi
   expect(said("Horde"), "which house the list is for")
   expect(said("cheapest unit"), "the limit is for the cheapest unit only")
   expect(said("check the total"), "check the total before buying")
-  expect(said("not taken off"), "units bought in Auctionator stay in the Gold Intel cart")
-  expect(said("lower the cart"), "so lower the cart before sending again")
+  expect(said("taken off the Gold Intel cart and off this list"), "units bought come off the cart and the list")
+  expect(not said("lower the cart"), "no need to lower the cart by hand")
 end)
 
 T.nothing_to_send_with_an_old_list_warns_it_still_holds_old_lines = guard(function(ns)
@@ -359,7 +371,64 @@ T.nothing_to_send_with_an_old_list_warns_it_still_holds_old_lines = guard(functi
 end)
 
 T.the_button_tip_carries_the_same_warnings = guard(function(ns)
+  mockAuctionator({ without = { "AlterShoppingListItem" } })
   expect(ns.atrCartTip and ns.atrCartTip():find("cheapest unit", 1, true) and ns.atrCartTip():find("not taken off", 1, true), "tip")
+  mockAuctionator()
+  expect(ns.atrCartTip():find("taken off the cart and the list", 1, true), ns.atrCartTip())
+end)
+
+-- ── purchases check lines off the list ─────────────────────────────────────────────────────────────────
+
+-- what Auctionator's own buy dialog does for a commodity: confirm, then the game says it went through
+local function auctionatorBuys(id, qty)
+  C_AuctionHouse.ConfirmCommoditiesPurchase(id, qty)
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+end
+
+T.a_purchase_in_auctionator_lowers_its_line_then_takes_it_off = guard(function(ns)
+  local st = mockAuctionator(); tab(false, false); open(ns)
+  expect(ns.atrCartSend() == true, lastSaid())
+  tab(true, true)                                                   -- buying from the Shopping tab
+  local before = searches()
+  auctionatorBuys(2589, 5)
+  expectEq(GoldIntelDB.cartBought.c1, 5, "counted toward the cart")
+  local l = st.lists["Gold Intel"]
+  expectEq(l[1], '"Linen Cloth";;;;;;;;;0.01;;#;;20', "25 - 5 left at limit 100")
+  expectEq(l[2], '"Linen Cloth";;;;;;;;;0.009;;#;;4', "the other limit's line is untouched")
+  expect(said("Linen Cloth now 20 left"), lastSaid())
+  expect(ns.sell.message:find("outside Gold Intel"), ns.sell.message)
+  auctionatorBuys(2589, 20)
+  expectEq(#st.lists["Gold Intel"], 2, "the line at 100 is done: off the list")
+  expect(not st.lists["Gold Intel"][1]:find("0.01;", 1, true), st.lists["Gold Intel"][1])
+  expect(said("Linen Cloth is bought, taken off the list"), lastSaid())
+  expectEq(searches(), before, "editing the list sent no AH request")
+  expect(st.lists["Mine"][1] == "\"Mithril Bar\";;;;;;;;;;;#;;", "other lists are never touched")
+end)
+
+T.without_auctionators_edit_functions_the_list_stays_and_the_cart_still_counts = guard(function(ns)
+  local st = mockAuctionator({ without = { "DeleteShoppingListItem" } }); tab(false, false); open(ns)
+  expect(ns.atrCartSend() == true, lastSaid())
+  expect(said("not taken off"), "says the list won't follow")
+  local copy = {}
+  for i, s in ipairs(st.lists["Gold Intel"]) do copy[i] = s end
+  auctionatorBuys(2589, 5)
+  expectEq(GoldIntelDB.cartBought.c1, 5, "the cart still counts it")
+  for i, s in ipairs(copy) do expectEq(st.lists["Gold Intel"][i], s) end
+end)
+
+T.a_purchase_at_another_house_or_not_confirmed_leaves_the_list_alone = guard(function(ns)
+  local st = mockAuctionator(); tab(false, false); open(ns)
+  expect(ns.atrCartSend() == true, lastSaid())
+  local first = st.lists["Gold Intel"][1]
+  fire("COMMODITY_PURCHASE_SUCCEEDED")                               -- no confirm seen: nothing known
+  C_AuctionHouse.ConfirmCommoditiesPurchase(2589, 5)
+  fire("COMMODITY_PURCHASE_FAILED")                                  -- it didn't go through
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  expect((GoldIntelDB.cartBought.c1 or 0) == 0, "nothing counted")
+  expectEq(st.lists["Gold Intel"][1], first)
+  GoldIntelDB.atrCartKind = "alliance"                               -- the list was made at another house
+  expectEq(ns.atrCart.noteBought(2589), nil, "not edited from another house")
+  expectEq(st.lists["Gold Intel"][1], first)
 end)
 
 T.an_item_is_left_out_when_the_catalog_has_another_id_with_the_same_name = guard(function(ns)

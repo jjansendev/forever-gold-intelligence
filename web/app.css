@@ -6,24 +6,24 @@
 /* ── 1. tokens ─────────────────────────────────────────────────────────────── */
 :root {
   /* surfaces */
-  --bg: #0B0E13; --bg-2: #11161E; --panel: #171D27; --raised: #1D2531; --border: #2A3442;
+  --bg: #0E0A06; --bg-2: #18110A; --panel: #1D160E; --raised: #2A2015; --border: #4B3B24;
   /* text: --text and --text-2 carry every readable label (AA on all surfaces); --text-3 is for placeholders,
      disabled controls and decorative marks (AA on --bg … --raised; never on --raised-2, a hovered button) */
-  --text: #E8EDF4; --text-2: #9AA7B7; --text-3: #8290A2;
+  --text: #F4EBD8; --text-2: #C8B99A; --text-3: #A89A7C;
   /* meaning: gold = brand, selection and the one key figure; up/down = direction only */
-  --gold: #D6AA55; --up: #35C98B; --down: #F57878; --warn: #E8B75A; --info: #69A9E8;
+  --gold: #FFD100; --up: #47D16C; --down: #FF6F61; --warn: #F0923E; --info: #6FB8F5;
   /* cyan = market intelligence (analysis badges, market series); blue --info = links, focus, controls, estimates */
-  --intel: #55C8F2;
+  --intel: #5CCFE6;
   /* tints of the meaning colours (fills behind text, never text themselves) */
-  --gold-soft: rgba(214, 170, 85, .14); --gold-soft-2: rgba(214, 170, 85, .24); --gold-line: rgba(214, 170, 85, .45);
-  --selection: rgba(214, 170, 85, .3);
-  --up-soft: rgba(53, 201, 139, .13); --up-line: rgba(53, 201, 139, .4);
-  --down-soft: rgba(245, 120, 120, .13); --down-line: rgba(245, 120, 120, .42);
-  --warn-soft: rgba(232, 183, 90, .13); --warn-line: rgba(232, 183, 90, .4);
-  --info-soft: rgba(105, 169, 232, .13); --info-line: rgba(105, 169, 232, .4);
-  --intel-soft: rgba(85, 200, 242, .13); --intel-line: rgba(85, 200, 242, .4);
-  --border-2: #3A475A; --raised-2: #253040;      /* hover steps of --border and --raised */
-  --hover: rgba(232, 237, 244, .045); --scrim: rgba(4, 6, 9, .62);
+  --gold-soft: rgba(255, 209, 0, .12); --gold-soft-2: rgba(255, 209, 0, .2); --gold-line: rgba(255, 209, 0, .42);
+  --selection: rgba(255, 209, 0, .28);
+  --up-soft: rgba(71, 209, 108, .13); --up-line: rgba(71, 209, 108, .4);
+  --down-soft: rgba(255, 111, 97, .13); --down-line: rgba(255, 111, 97, .42);
+  --warn-soft: rgba(240, 146, 62, .13); --warn-line: rgba(240, 146, 62, .42);
+  --info-soft: rgba(111, 184, 245, .13); --info-line: rgba(111, 184, 245, .4);
+  --intel-soft: rgba(92, 207, 230, .13); --intel-line: rgba(92, 207, 230, .4);
+  --border-2: #6E5733; --raised-2: #37291A;      /* hover steps of --border and --raised */
+  --hover: rgba(255, 220, 150, .06); --scrim: rgba(6, 4, 2, .66);
   /* coins and chart series */
   --silver: #C3CAD5; --copper: #D2935C; --violet: #B79AF2; --teal: #5FC4CE; --orange: #EE9A5B;
   /* chart series (Stage 9, decision D2): the market line is cyan (market intelligence), gold is the user's own series */
@@ -1058,3 +1058,79 @@ main a.umbral-item:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):no
 .umb-spark { display: block; color: var(--text-2); }
 .umb-spark.up { color: var(--up); }
 .umb-spark.down { color: var(--down); }
+
+/* ── 11. classic (0.28): game-inspired frames, drawn over the tokens above ─────────────────────────────────
+   The look of the game's own windows, made of CSS only (the app runs offline and ships no game art): warm dark
+   stone, a bronze trim inside a black edge, gold serif titles, the red panel button for the one primary action,
+   and the game's dark blue tooltip for items. The tokens (section 1) carry the colours; this layer only adds
+   frames, gradients and type. "Friz Quadrata" is the game's title face: used when the computer has it,
+   otherwise a classic book serif. Numbers and dense tables stay in the plain face for reading. */
+:root {
+  --font-classic: "Friz Quadrata TT", "Friz Quadrata", "Palatino Linotype", "Book Antiqua", Palatino, "URW Palladio L", Georgia, serif;
+  --trim: #8A6A2E; --trim-soft: rgba(138, 106, 46, .6); --edge: #000;
+  --frame: 0 0 0 1px var(--edge), 0 4px 14px rgba(0, 0, 0, .55);
+  --frame-in: inset 0 1px 0 rgba(255, 209, 0, .07);
+  --r-6: 3px; --r-8: 4px;                       /* squarer corners, like the game's frames */
+}
+html, body { background: radial-gradient(120% 60vh at 50% -10vh, #24190D 0%, var(--bg) 100%) no-repeat, var(--bg); }
+
+/* titles in the game's face and gold */
+.brand, .page-head h1, .card > h3, .panel-head, .modal h3, .nav-sec, .tabs button, .tab, button.primary { font-family: var(--font-classic); }
+.page-head h1 { color: var(--gold); font-size: 20px; font-weight: 600; letter-spacing: .02em; text-shadow: 0 1px 2px #000; }
+.brand { text-shadow: 0 1px 2px #000; letter-spacing: .02em; }
+.coin { border-color: #A07800; background: radial-gradient(circle at 35% 30%, #FFF1A6 0%, #FFD100 38%, #9C7300 100%); box-shadow: 0 0 0 1px #000; }
+.coin::after { inset: 5px; background: rgba(120, 85, 0, .35); }
+
+/* shell: the sidebar and top bar as carved frame edges */
+#nav { background: linear-gradient(90deg, #110C06, #19120A); border-right: 1px solid var(--trim-soft); box-shadow: 1px 0 0 var(--edge); }
+.brand, .nav-foot, #nav-collapse { border-color: var(--trim-soft); }
+.nav-sec { color: var(--text-2); letter-spacing: .12em; }
+.nav-link.active { background: linear-gradient(90deg, rgba(255, 209, 0, .17), rgba(255, 209, 0, .03)); box-shadow: inset 0 0 0 1px rgba(255, 209, 0, .22); }
+.topbar { background: linear-gradient(#21180D, #150F08); border-bottom: 1px solid var(--trim-soft); box-shadow: 0 1px 0 var(--edge); }
+.desk-strip { background: linear-gradient(#130E08, var(--bg)); border-bottom-color: var(--trim-soft); }
+.strip-cell { border-right-color: rgba(138, 106, 46, .35); }
+.page-head { border-bottom-color: var(--trim-soft); }
+
+/* frames: panels, metrics, tables, side panel, dialogs */
+.card, .metric, .side-panel, .modal { border-color: var(--trim-soft); }
+.card:not(.stale):not(.t-deemph), .metric:not(.flat):not(.t-deemph), .side-panel, .modal { box-shadow: var(--frame), var(--frame-in); }
+/* the states that colour a frame's edge keep winning over the trim (the selected event, a hovered link card) */
+.card.selected { border-color: var(--gold); } a.card:hover, a.metric:hover { border-color: var(--gold-line); }
+.card.stale { border-color: var(--warn-line); } .card.guide.danger { border-color: var(--down-line); }
+.card, .metric:not(.flat), .side-panel { background: linear-gradient(180deg, #241B10 0, var(--panel) 90px); }
+.card.stale, .card.t-deemph, .metric.t-deemph { box-shadow: var(--frame), inset 3px 0 0 var(--warn); }
+.table-wrap { border-color: var(--trim-soft); box-shadow: 0 0 0 1px var(--edge); }
+.modal { background: linear-gradient(180deg, #2C2115 0, var(--raised) 120px); }
+.card > h3, .panel-head, .modal h3 { color: var(--gold); letter-spacing: .06em; text-shadow: 0 1px 1px #000; }
+.card > h3, .panel-head { background: linear-gradient(#2B2013, #20180E); border-bottom-color: var(--trim-soft); border-radius: var(--r-8) var(--r-8) 0 0; }
+th { background: linear-gradient(#2A1F13, #21180F); color: var(--text-2); box-shadow: inset 0 -1px 0 var(--trim-soft); }
+th.sorted { color: var(--gold); }
+
+/* controls: carved dark buttons; the primary action is the game's red button with gold text */
+button, a.btn { background: linear-gradient(#34281A, #241B11); border-color: var(--trim-soft); }
+button:hover:not(:disabled), a.btn:hover { background: linear-gradient(#45351F, #2F2315); border-color: var(--trim); }
+button.primary { background: linear-gradient(#A6261B 0%, #73150E 55%, #5A100A 100%); border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 rgba(255, 190, 120, .35), 0 0 0 1px rgba(138, 106, 46, .7); color: var(--gold); text-shadow: 0 1px 1px #000; letter-spacing: .02em; }
+button.primary:hover:not(:disabled) { background: linear-gradient(#A82A1C 0%, #88190F 55%, #68130B 100%); border-color: var(--edge); }
+button.primary:active:not(:disabled) { background: linear-gradient(#5A100A, #7A1610); }
+button.primary:disabled { background: linear-gradient(#4A2A22, #3A1E18); }
+input, select, textarea { background: #0B0805; border-color: var(--trim-soft); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .7); }
+.tabs, .page-tabs { border-bottom-color: var(--trim-soft); }
+.tabs button.on, .tab.on, .tab[aria-current="page"] { color: var(--gold); background: linear-gradient(rgba(255, 209, 0, .10), rgba(255, 209, 0, 0)); text-shadow: 0 1px 1px #000; }
+.chip.on, .chip.primary { text-shadow: 0 1px 1px #000; }
+.chip.on:hover:not(:disabled), .chip.primary:hover:not(:disabled) { background: var(--gold-soft-2); border-color: var(--gold); }
+/* 3: red means "the page's one action", never "loss": an action inside a table row (+ Cart, Buy …) is the carved
+   button with a gold edge and gold text instead, so it never sits as a red block next to a red loss */
+td button.primary, td a.btn.primary { background: linear-gradient(#34281A, #241B11); border: 1px solid var(--gold-line);
+  box-shadow: none; color: var(--gold); text-shadow: none; font-family: inherit; }
+td button.primary:hover:not(:disabled) { background: linear-gradient(#45351F, #2F2315); border-color: var(--gold); }
+
+/* overlays: the item card is the game's tooltip (dark blue, light grey edge); the rest wear the frame */
+.item-tip { background: rgba(8, 8, 26, .96); border: 1px solid #9A9AA6; box-shadow: 0 0 0 1px var(--edge), 0 4px 14px rgba(0, 0, 0, .6); border-radius: 4px; }
+.info-pop, #toast, .finder-list { border-color: var(--trim-soft); box-shadow: var(--frame); }
+
+@media (forced-colors: active) {
+  .card, .metric, .side-panel, .modal, .table-wrap, button, input, select, textarea { box-shadow: none; }
+}
+.seg button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.seg button.on:hover:not(:disabled) { background: var(--raised); }
