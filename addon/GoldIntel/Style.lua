@@ -873,7 +873,8 @@ end
 -- ── menu ───────────────────────────────────────────────────────────────────
 -- items: { { text, onClick, disabled = bool, checked = bool }, ... }; a nil text makes a divider
 local menu, catcher
-function ui.menu(anchor, items, title)
+-- passive: opened beside another menu (Blizzard's): nothing covers the screen; a press outside closes it
+function ui.menu(anchor, items, title, passive)
   if not menu then
     catcher = CreateFrame("Button", nil, UIParent)
     catcher:SetAllPoints(UIParent)
@@ -889,7 +890,11 @@ function ui.menu(anchor, items, title)
     menu:EnableMouse(true)
     menu:SetClampedToScreen(true)          -- opened at the cursor near an edge: it stays on screen (GB-135)
     menu.rows = {}
-    menu:SetScript("OnHide", function() if catcher then catcher:Hide() end end)
+    menu:SetScript("OnHide", function()
+      if catcher then catcher:Hide() end
+      pcall(menu.UnregisterEvent, menu, "GLOBAL_MOUSE_DOWN")
+    end)
+    menu:SetScript("OnEvent", function() if not menu:IsMouseOver() then menu:Hide() end end)
     ns.closeOnEscape(menu)
   end
   for _, r in ipairs(menu.rows) do r:Hide() end
@@ -932,7 +937,8 @@ function ui.menu(anchor, items, title)
     local sc = UIParent:GetEffectiveScale()
     menu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (x or 0) / sc, (cy or 0) / sc)
   end
-  catcher:Show()
+  local alone = not (passive and pcall(menu.RegisterEvent, menu, "GLOBAL_MOUSE_DOWN"))
+  if not alone then catcher:Hide() else pcall(menu.UnregisterEvent, menu, "GLOBAL_MOUSE_DOWN"); catcher:Show() end
   menu:Show()
   menu.items = all
   return menu

@@ -8,7 +8,9 @@
 --               with search, filter chips, sorting, hover cards and a right-click menu
 --   action bar  the one next thing to do on this page (one press per action), a second button,
 --               a status line and a progress bar
--- It docks beside the Auction House when the AH opens and goes back where it was when it closes.
+-- At the Auction House it lives on its own tab of Blizzard's window, hidden until you click the tab
+-- (Options: ahTab). With that off, or where no tab can be added, it docks beside the AH when the AH opens
+-- and goes back where it was when it closes (ahPanel).
 -- Compact mode shrinks it to the header, badges and action bar.
 local _, ns = ...
 local ui, C = ns.ui, ns.ui.C
@@ -708,7 +710,10 @@ local NAME = "GoldIntelFrame"
 -- which saved size applies: "d" while docked at the AH (so resizing there keeps your own size), else ""
 local function sizeKey() return Sh.docked and "d" or "" end
 -- the window's full size (not compact) and scale: yours, or the docked one (never above yours)
-function Sh.size() return Wn.size(NAME, sizeKey()) end
+function Sh.size()
+  if Sh.inTab and Sh.tabW then return Sh.tabW, Sh.tabH end        -- on the AH tab: what the AH window has room for
+  return Wn.size(NAME, sizeKey())
+end
 function Sh.userScale() return Wn.scale(NAME) end
 -- the smallest height that keeps every sidebar row at least NAV_MIN_STEP px
 local NAV_MIN_STEP = 18
@@ -772,13 +777,18 @@ function Sh.alpha()
   return math.max(Sh.ALPHA_MIN, math.min(1, a))
 end
 
+-- compact right now: by your choice or by docking. The AH tab is always full size, whatever is saved.
+local function isCompact()
+  return not Sh.inTab and (S().compact or Sh.autoCompact) and true or false
+end
+
 local function layout()
   local u = S()
   local navW = u.navMini and NAV_MINI or NAV_W
   win.nav:SetWidth(navW)
   for _, b in ipairs(win.nav.buttons) do b.label:SetShown(not u.navMini) end
   win.navToggle.label:SetText(u.navMini and ">>" or "<<")
-  local compact = u.compact or (Sh.autoCompact and true or false)
+  local compact = isCompact()
   -- the detail panel sits between the page and the action bar; the page ends above it (nothing overlaps)
   local det = win.detail
   if det and compact and det:IsShown() then det:Hide() end
@@ -799,9 +809,10 @@ local function layout()
   win:SetHeight(compact and (HEAD + BADGES + BAR + 4) or h)
   if not compact then layoutNav(h) end
   -- no resizing while compact (only the badges and the bar show) or locked
-  if win.grip then win.grip:SetShown(not compact and not u.locked) end
+  if win.grip then win.grip:SetShown(not compact and not u.locked and not Sh.inTab) end
+  win.compactBtn:SetShown(not Sh.inTab)
   win.compactBtn.label:SetText(compact and "+" or "-")
-  win:SetScale(Sh.dockScale or Sh.userScale())
+  win:SetScale(Sh.inTab and Sh.tabScale or Sh.dockScale or Sh.userScale())
   local bg = C.bg
   ui.paint(win.bgTex, { bg[1], bg[2], bg[3], Sh.alpha() })
 end
@@ -1015,7 +1026,7 @@ end
 
 function Sh.showDetail(spec)
   if type(spec) ~= "table" or not win or not win:IsShown() then return false end
-  if S().compact or Sh.autoCompact then return false end           -- only the badges and the bar show
+  if isCompact() then return false end           -- only the badges and the bar show
   local pg = pages[cur]
   if not pg or not pg:IsShown() or (spec.page and spec.page ~= cur) then return false end     -- the row's page isn't on screen
   local d = win.detail or buildDetail()
@@ -1096,17 +1107,20 @@ function Sh.build()
   win = ui.window(NAME, UIParent, W, H, "Gold Intel", { save = true, win = {
     label = "Main window", minW = MIN_W, minH = Sh.minHeight(), maxW = 1600, maxH = 1200, manageSize = true,
     sizeKey = sizeKey,
-    anchored = function() return Sh.docked and true or false end,
+    anchored = function() return (Sh.docked or Sh.inTab) and true or false end,
     applyScale = function(f, v)
       S().scale = v                                    -- older versions read it here
       if not Sh.built or not f.nav then return end
+      if Sh.inTab then Sh.fitTab(); return end
       -- docked: fit beside the AH again (your scale is the upper bound); a window you dragged keeps its place
       if Sh.docked and not Sh.dockMoved and Sh.redock then Sh.redock() else layout() end
     end,
     onSized = function()
       if Sh.docked and not Sh.dockMoved and Sh.redock then Sh.redock() else layout() end
     end,
-    onReset = function() if Sh.docked and Sh.redock then Sh.redock() else layout() end end,
+    onReset = function()
+      if Sh.inTab then Sh.fitTab() elseif Sh.docked and Sh.redock then Sh.redock() else layout() end
+    end,
     -- live while dragging the grip (throttled): sidebar rows, badges, then the page (its tables reflow
     -- on their own OnSizeChanged)
     onResize = function(_, _, h)
@@ -1119,7 +1133,7 @@ function Sh.build()
   } })
   -- docked or not, the window can be dragged (GI-038): a drag while docked moves it for this AH visit
   -- only, and the position you keep away from the AH stays as it was
-  win.isLocked = function() return S().locked end
+  win.isLocked = function() return S().locked or Sh.inTab or false end      -- on the AH tab it moves with the AH window
   win.header:HookScript("OnDragStart", function()
     local p = GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame
     Sh.dragSaved = { docked = Sh.docked, pos = p and { p[1], p[2], p[3], p[4] } or false }
@@ -1156,7 +1170,7 @@ function Sh.build()
       if k == "sync" then return ns.askSave() end
       if not jump[k] then return end
       -- expand first: compact by choice or by docking (GB-131), else the page would change unseen
-      if S().compact or Sh.autoCompact then S().compact, Sh.autoCompact = false, false; layout() end
+      if isCompact() then S().compact, Sh.autoCompact = false, false; layout() end
       Sh.go(jump[k])
     end)
     win.badges[k] = x
@@ -1258,6 +1272,11 @@ function Sh.build()
     if acc >= 1 then acc = 0; Sh.tick() end
   end)
   win:HookScript("OnShow", function() Sh.refresh() end)
+  -- closed (x, Esc) while on the AH tab: leave the tab too, or it would stay selected and empty
+  win:HookScript("OnHide", function()
+    if not Sh.inTab then return end
+    Sh.leaveTab(true)
+  end)
   layout()
   return win
 end
@@ -1275,6 +1294,12 @@ end
 
 function ns.toggleUI(page)
   if not win then Sh.build() end
+  -- at the AH, opening it means opening its tab
+  if Sh.inTab and not page then return Sh.leaveTab(true) end
+  if (page or not win:IsShown()) and Sh.selectTab() then
+    if page then Sh.go(page) end
+    return
+  end
   if page or not win:IsShown() then
     win:Show()
     Sh.go(page or S().page or "Home")
@@ -1338,11 +1363,238 @@ end
 
 function Sh.toggleAH()
   if not win then Sh.build() end
+  if Sh.inTab then return Sh.leaveTab(true) end
+  if not win:IsShown() and Sh.selectTab() then return end
   if win:IsShown() then win:Hide() else win:Show(); Sh.go(S().ahPage or "Buy") end
 end
 
-ns.on("AUCTION_HOUSE_SHOW", function()
-  Sh.atAH = nil
+-- ── the tab in Blizzard's AH window ────────────────────────────────────────
+-- A "Gold Intel" tab beside Buy / Sell / Auctions and other addons' tabs. Nothing shows until it is clicked,
+-- and no click on a tab sends an AH request. Two ways to add it:
+--   shared   LibAHTab-1-0 is loaded (Auctionator and others bring it): its CreateTab / SetSelected, so every
+--            addon's tab stands in one row and only one is open. Gold Intel doesn't ship the library.
+--   own      no library: a button made from Blizzard's tab template. Our page lies over Blizzard's, whose
+--            display mode is never written from here (written by an addon it can taint Blizzard's window).
+-- The window itself isn't re-parented: it is laid over `host` (the AH window's inside) while the tab is open.
+local TAB_ID, TAB_TEXT = "GoldIntel", "Gold Intel"
+local TAB_TOP, TAB_BOTTOM, TAB_SIDE = 22, 27, 4         -- Blizzard's title bar, its money strip, its edges
+local host, tab, tabLib
+
+local function tabOn() return GoldIntelDB.settings.ahTab ~= false end
+
+-- size and scale that fill the host: your scale, smaller when the window's minimum size wouldn't fit
+function Sh.fitTab()
+  if not (win and host and Sh.inTab) then return end
+  local ok, w, h = pcall(function()
+    local k = host:GetEffectiveScale() / UIParent:GetEffectiveScale()
+    return host:GetWidth() * k, host:GetHeight() * k
+  end)
+  if ok and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+    local s = math.min(Sh.userScale(), w / MIN_W, h / Sh.minHeight())
+    Sh.tabScale, Sh.tabW, Sh.tabH = s, w / s, h / s
+  else
+    Sh.tabScale, Sh.tabW, Sh.tabH = nil, nil, nil
+  end
+  win:ClearAllPoints()
+  win:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+  layout()
+end
+
+local function enterTab()
+  if Sh.inTab then return end
+  Sh.build()
+  -- how the window was before this visit's first click on the tab: put back when the AH closes
+  Sh.tabWas = Sh.tabWas or { shown = win:IsShown() and true or false, page = cur }
+  Sh.inTab = true
+  Sh.fitTab()
+  win:Show()
+  Sh.go(S().ahPage or "Buy")
+  if ns.ah.bz and ns.ah.bz.refresh then ns.ah.bz.refresh() end            -- the cart strip would cover the tabs
+  Sh.maybeGuide()
+end
+
+-- another tab was opened, or ours was closed: hidden, with your own size and place back for later
+local function exitTab()
+  if not Sh.inTab then return end
+  Sh.inTab, Sh.tabScale, Sh.tabW, Sh.tabH = false, nil, nil, nil
+  layout()
+  win:ClearAllPoints()
+  local p = GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame
+  if p then win:SetPoint(p[1], UIParent, p[2], p[3], p[4]) else win:SetPoint("CENTER") end
+  win:Hide()
+  if ns.ah.bz and ns.ah.bz.refresh then ns.ah.bz.refresh() end
+end
+
+local function look(fn, ...) if type(fn) == "function" then pcall(fn, ...) end end
+-- own tab only: how Blizzard's tabs and title look (nothing Blizzard's code reads)
+-- neighbours: other addons' tab buttons found in the row. `under`: the one that was open when ours was clicked; its
+-- page is still there under ours, so leaving ours goes back to it (blizzard = true: Blizzard's page was asked for).
+local neighbours, under = {}, nil
+local function ownLook(open, blizzard)
+  local f = AuctionHouseFrame
+  local sel
+  if open then
+    under = nil
+    for b in pairs(neighbours) do
+      if b.IsEnabled and not b:IsEnabled() then under = b end
+      look(PanelTemplates_DeselectTab, b)
+    end
+  end
+  local back = not open and not blizzard and under or nil
+  if not open then under = nil end
+  if not open and type(PanelTemplates_GetSelectedTab) == "function" then
+    local ok, v = pcall(PanelTemplates_GetSelectedTab, f)
+    sel = ok and v or nil
+  end
+  for i, t in ipairs(f.Tabs) do look((not open and not back and i == (sel or 1)) and PanelTemplates_SelectTab or PanelTemplates_DeselectTab, t) end
+  look(open and PanelTemplates_SelectTab or PanelTemplates_DeselectTab, tab)
+  if back then look(PanelTemplates_SelectTab, back) end
+  if open then look(f.SetTitle, f, TAB_TEXT) elseif not back then look(f.UpdateTitle, f) end
+end
+
+local function makeHost(f)
+  host = CreateFrame("Frame", "GoldIntelAHHost", f)
+  host:SetPoint("TOPLEFT", f, "TOPLEFT", TAB_SIDE, -TAB_TOP)
+  host:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -TAB_SIDE, TAB_BOTTOM)
+  host:SetFrameLevel((f:GetFrameLevel() or 1) + 10)
+  host:EnableMouse(true)                                  -- no clicks through to Blizzard's page underneath
+  local bg = host:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  ui.paint(bg, { C.bg[1], C.bg[2], C.bg[3], 1 })
+  host:Hide()
+  host:SetScript("OnShow", enterTab)
+  host:SetScript("OnHide", exitTab)
+  host:SetScript("OnSizeChanged", function() if Sh.inTab then Sh.fitTab() end end)
+end
+
+-- own tab only: stand after the last tab in the row, other addons' included (without the library each of them
+-- anchors to Blizzard's last tab), and make way when one of theirs is clicked: not all of them tell Blizzard's window.
+local function placeOwnTab()
+  local f = AuctionHouseFrame
+  local last = f.Tabs[#f.Tabs]
+  local blizz = {}
+  for _, t in ipairs(f.Tabs) do blizz[t] = true end
+  local after = last
+  pcall(function()
+    local top, right = last:GetTop(), last:GetRight()
+    if not (top and right) then return end
+    local function look1(b, deeper)
+      if b == tab or b == host or blizz[b] then return end
+      if b:IsObjectType("Button") and b:IsVisible() and b:GetTop() and math.abs(b:GetTop() - top) < 12 and b:GetLeft() >= last:GetRight() - 1 then
+        if b:GetRight() > right then after, right = b, b:GetRight() end
+        if not neighbours[b] then
+          neighbours[b] = true
+          b:HookScript("OnClick", function() if host:IsShown() then host:Hide(); Sh.ownTabOff() end end)
+        end
+      elseif deeper then
+        for _, c in ipairs({ b:GetChildren() }) do look1(c, false) end
+      end
+    end
+    for _, c in ipairs({ f:GetChildren() }) do look1(c, true) end
+  end)
+  tab:ClearAllPoints()
+  -- a button that is itself anchored to ours can't be our anchor: then after Blizzard's last tab
+  if not pcall(tab.SetPoint, tab, "TOPLEFT", after, "TOPRIGHT", 3, 0) then tab:SetPoint("TOPLEFT", last, "TOPRIGHT", 3, 0) end
+end
+local function placeSoon() C_Timer.After(0, placeOwnTab); C_Timer.After(0.2, placeOwnTab) end    -- some addons add theirs late
+-- our tab no longer looks selected; Blizzard's tabs and title are whoever's was clicked to set
+function Sh.ownTabOff() look(PanelTemplates_DeselectTab, tab) end
+
+-- Add the tab (once a session). True when it is there; false when this client's AH window has no tab row.
+function Sh.makeTab()
+  if tab then
+    tab:Show()
+    if not tabLib then placeSoon() end
+    return true
+  end
+  local f = AuctionHouseFrame
+  if type(f) ~= "table" or type(f.Tabs) ~= "table" or #f.Tabs == 0 then return false end
+  if not host then makeHost(f) end
+  local lib
+  if LibStub then
+    local ok, l = pcall(function() return LibStub("LibAHTab-1-0", true) end)
+    if ok and type(l) == "table" and type(l.CreateTab) == "function" and type(l.SetSelected) == "function"
+      and type(l.GetButton) == "function" then lib = l end
+  end
+  if lib then
+    local ok, b = pcall(function()
+      lib:CreateTab(TAB_ID, host, TAB_TEXT, TAB_TEXT)
+      return lib:GetButton(TAB_ID)
+    end)
+    if not ok or type(b) ~= "table" then ns.logError("ahtab", b); return false end
+    tab, tabLib = b, lib
+    return true
+  end
+  local ok, b = pcall(CreateFrame, "Button", "GoldIntelAHTab", f, "AuctionHouseFrameDisplayModeTabTemplate")
+  if not ok or type(b) ~= "table" then ns.logError("ahtab", b); return false end
+  tab = b
+  tab:SetText(TAB_TEXT)
+  look(PanelTemplates_TabResize, tab, 20, nil, 70)
+  look(PanelTemplates_DeselectTab, tab)
+  tab:SetScript("OnClick", function() Sh.selectTab() end)
+  placeOwnTab()
+  placeSoon()                                             -- again once every addon has made its tabs
+  -- any change of Blizzard's page (its own tabs, another addon's) puts ours away
+  hooksecurefunc(f, "SetDisplayMode", function()
+    if host:IsShown() then host:Hide(); ownLook(false, true) end
+  end)
+  return true
+end
+
+-- Open the tab; false when there is none to open (away from the AH, turned off, no tab row)
+function Sh.selectTab()
+  if Sh.inTab then return true end
+  local f = AuctionHouseFrame
+  if not (tab and Sh.tabVisit and ns.scan.ahOpen and f and f:IsShown()) then return false end
+  if tabLib then
+    local ok, err = pcall(tabLib.SetSelected, tabLib, TAB_ID)
+    if not ok then ns.logError("ahtab", err); return false end
+  else
+    ownLook(true)
+    host:Show()
+  end
+  return Sh.inTab and true or false
+end
+
+-- Back to Blizzard's page. closed: you closed Gold Intel itself, so a window open before the visit stays closed too
+function Sh.leaveTab(closed)
+  if not Sh.inTab then return end
+  if closed and Sh.tabWas then Sh.tabWas.shown = false end
+  local f, modes = AuctionHouseFrame, AuctionHouseFrameDisplayMode
+  if tabLib then
+    -- the library hid Blizzard's page: only Blizzard's Buy page brings one back
+    if f and f:IsShown() and type(modes) == "table" and modes.Buy then pcall(f.SetDisplayMode, f, modes.Buy) end
+  else
+    ownLook(false)
+  end
+  host:Hide()
+  exitTab()
+end
+
+-- A key binding pressed at the AH while the window is hidden behind its tab: that press only opens the tab,
+-- so nothing is bought, posted or cancelled from a page you can't see. True when the press was used.
+function Sh.revealTab(page)
+  if win and win:IsShown() then return false end
+  if not Sh.selectTab() then return false end
+  if page then Sh.go(page) end
+  return true
+end
+
+local function openVisit(retried)
+  Sh.atAH, Sh.tabVisit = nil, nil
+  -- the setting is read once a visit: changing it in between applies from the next one
+  if tabOn() then
+    -- Blizzard loads its AH window on demand: if it isn't there yet, look once more on the next frame
+    if AuctionHouseFrame == nil and not retried then
+      C_Timer.After(0, function() if ns.scan.ahOpen then openVisit(true) end end)
+      return
+    end
+    if Sh.makeTab() then
+      Sh.tabVisit = true
+      if win and win:IsShown() then Sh.refresh() end      -- a window you had open stays as it is
+      return
+    end
+  elseif tab then tab:Hide() end
   if not GoldIntelDB.settings.ahPanel then return end
   Sh.atAH = true                         -- this visit opened / docked the window: closing the AH undoes it
   Sh.build()
@@ -1352,9 +1604,20 @@ ns.on("AUCTION_HOUSE_SHOW", function()
   win:Show()
   Sh.go(S().ahPage or "Buy")
   Sh.maybeGuide()
-end)
+end
+ns.on("AUCTION_HOUSE_SHOW", function() openVisit(false) end)
 ns.on("AUCTION_HOUSE_CLOSED", function()
+  local was = Sh.tabWas
+  Sh.tabVisit, Sh.tabWas = nil, nil
+  if host then host:Hide() end              -- the next visit starts on Blizzard's page
   if not win then return end
+  exitTab()
+  -- own tab: Blizzard disables the selected tab's button, so it must not stay selected
+  if tab and not tabLib and AuctionHouseFrame then ownLook(false, true) end
+  if was and was.shown and not win:IsShown() then
+    win:Show()
+    if was.page and not BY[was.page].ah then Sh.go(was.page) else Sh.refresh() end
+  end
   -- 'Open beside the AH' off: the AH never touched the window, so closing it doesn't either (GB-126)
   if not Sh.atAH then if win:IsShown() then Sh.refresh() end; return end
   Sh.atAH = nil
@@ -1418,7 +1681,7 @@ end
 -- ── first-run guide ────────────────────────────────────────────────────────
 local GUIDE = {
   { target = "nav", title = "Everything in one place",
-    text = "Pick a page here. Buy, Cart, Sell, My auctions and Snipe work at the Auction House: this window docks beside it when you open the AH and goes back when you close it. << hides the page names." },
+    text = "Pick a page here. Buy, Cart, Sell, My auctions and Snipe work at the Auction House: there, click the Gold Intel tab at the bottom of its window (without the tab, this window opens beside it). << hides the page names." },
   { target = "bar", title = "One button for the next thing",
     text = "The gold button always does the next useful thing on this page: buy, post, cancel, check or scan. One press, one action. Bind a key for it: Options > Key Bindings > AddOns > Gold Intel." },
   { target = "badges", title = "Your status at a glance",
@@ -1464,7 +1727,7 @@ function Sh.guide(step)
   end
   local g = GUIDE[step]
   if not g then S().guideDone = true; guideFrame:Hide(); return end
-  if S().compact and g.target == "nav" then S().compact = false; layout() end
+  if isCompact() and g.target == "nav" then S().compact = false; layout() end
   local target = g.target == "nav" and win.nav or g.target == "bar" and win.bar or win.badgeStrip
   guideFrame.ring:ClearAllPoints()
   guideFrame.ring:SetPoint("TOPLEFT", target, "TOPLEFT", -2, 2)

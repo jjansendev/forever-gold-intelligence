@@ -277,6 +277,7 @@ A.itemKeyFor = itemKeyFor
 local function blizzShowFn()
   local f = AuctionHouseFrame
   if not GoldIntelDB.settings.blizzShow then return nil end
+  if ns.shell and ns.shell.inTab then return nil end      -- it would leave the Gold Intel tab: our own search instead
   if not (type(f) == "table" and type(f.SelectBrowseResult) == "function" and f.IsShown and f:IsShown()) then return nil end
   return function(key)
     -- Blizzard's buy page searches only when it opens: on an item's page already, asking for another item
@@ -1428,6 +1429,7 @@ function BZ.readQuantity()
   local c = commodityFrame()
   local q = quantityInput(c)
   if not q then return nil end
+  if type(c.IsVisible) == "function" and not c:IsVisible() then return nil end      -- another page is open: an old number
   if type(q.GetQuantity) == "function" then
     local ok, n = pcall(q.GetQuantity, q)
     if ok and tonumber(n) then return tonumber(n) end
@@ -1519,8 +1521,9 @@ local function makeStrip()
   if strip or type(f) ~= "table" or type(CreateFrame) ~= "function" then return strip end
   strip = CreateFrame("Frame", "GoldIntelCartGuard", f)
   strip:SetHeight(42)
-  strip:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -2)
-  strip:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -2)
+  local y = type(f.Tabs) == "table" and -36 or -2         -- under the row of tabs, so they stay clickable
+  strip:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, y)
+  strip:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, y)
   local bg = strip:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
   ns.ui.paint(bg, ns.ui.tint(ns.ui.C.bg, 0.94))
@@ -1540,7 +1543,7 @@ BZ.strip = function() return strip end
 -- the strip's two lines for the current target, or nil (no cart line clicked, or Blizzard's window closed)
 function BZ.lines()
   local c = BZ.cartLine()
-  if not c or not bzFrame() then return nil end
+  if not c or not bzFrame() or (ns.shell and ns.shell.inTab) then return nil end
   local C = ns.ui.C
   local left, bought = ns.cartLeft(c), (c.q or 0) - ns.cartLeft(c)
   local name = ns.itemName(c.id) .. (type(c.v) == "string" and c.v ~= "" and " (one variant)" or "")

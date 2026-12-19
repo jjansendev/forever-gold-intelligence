@@ -154,7 +154,11 @@ function I.lines(r, sec, kind)
     end
   end
   local c = D.craftFor(r.item, kind)
-  if c then add("Crafted from", money(c.cost) .. " in materials  (profit " .. money(c.profit) .. ")") end
+  if c then
+    local p, est, cost = ns.recipeProfit(c.recipeID, kind)             -- the same number as the Crafting tab
+    if not est then p, cost = c.profit, c.cost end
+    add("Crafted from", money(cost) .. " in materials  (profit " .. (est and "~" or "") .. money(p) .. ")")
+  end
   local ys = r.ys
   if type(ys) == "table" then
     add("Your sales (30 d)", tostring(ys.n) .. " sold" .. (ys.a and (" at ~" .. money(ys.a)) or "")
