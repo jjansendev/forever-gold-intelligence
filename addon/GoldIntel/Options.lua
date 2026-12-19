@@ -26,6 +26,7 @@ local OPTIONS = {
   { key = "routeOnMap", label = "Show your farming route on the world map" },
   { key = "neutralReminder", label = "Remind me when Neutral (Gadgetzan / Booty Bay / Everlook) prices are stale" },
   { key = "sellJunk", label = "Show a Sell junk button at vendors (each press sells up to 10 grey items)" },
+  { key = "farmAutoStart", label = "Start a farming session by itself after a few loot windows (off: the HUD just offers)" },
   { key = "promptSave", label = "Offer to save after a scan or farming session" },
   { key = "minimapShown", label = "Show the minimap button" },
 }
@@ -239,6 +240,8 @@ SlashCmdList.GOLDINTEL = function(msg)
     ns.scanInventory()
   elseif cmd == "reset" then
     ns.resetUI()
+  elseif cmd == "hud" then
+    if ns.farmHudToggle then ns.farmHudToggle() else ns.print("The farming HUD needs a WoW restart to load (a new file).") end
   elseif cmd == "errors" then
     local errs = GoldIntelDB.errors or {}
     if #errs == 0 then ns.print("No errors recorded.") end

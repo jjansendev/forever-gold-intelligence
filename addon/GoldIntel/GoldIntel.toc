@@ -29,6 +29,7 @@ Auctionator.lua
 Deposits.lua
 Sniper.lua
 Farming.lua
+FarmHUD.lua
 World.lua
 UI.lua
 Shell.lua
