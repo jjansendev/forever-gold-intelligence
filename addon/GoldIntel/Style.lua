@@ -15,7 +15,8 @@ local _, ns = ...
 local ui = {}
 ns.ui = ui
 
--- The palette: the Gold Intel app's "trading desk" colours (background, header, panel, raised, border,
+-- The palette: the Gold Intel app's classic, game-inspired colours (warm dark stone, parchment text, the game's
+-- gold); before 0.28 the "trading desk" colours (background, header, panel, raised, border,
 -- text, secondary text, tertiary text, gold, up, down, warn, info) as 0-1 colour tables.
 -- Surfaces go bg < header < panel < raised; borders and separators are the neutral border colour.
 -- Gold is an accent only: the brand, the active tab / page marker, a selection, the one key figure and
@@ -26,15 +27,18 @@ local function rgb(hex, a)
   return { tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, a or 1 }
 end
 local C = {
-  bg = rgb("0B0E13"), header = rgb("11161E"), panel = rgb("171D27"), raised = rgb("1D2531"),
-  border = rgb("2A3442"), line = rgb("2A3442"),
-  text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("8290A2"),
-  gold = rgb("D6AA55"), goldHover = rgb("E3BD6E"), onGold = rgb("14100A"),
-  good = rgb("35C98B"), bad = rgb("F57878"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
-  intel = rgb("55C8F2"),          -- cyan: market intelligence (strategy tags, analysis), as the dashboard's --intel
-  btn = rgb("1D2531"), btnHover = rgb("253040"),
+  bg = rgb("0E0A06"), header = rgb("18110A"), panel = rgb("1D160E"), raised = rgb("2A2015"),
+  border = rgb("4B3B24"), line = rgb("4B3B24"),
+  text = rgb("F4EBD8"), muted = rgb("C8B99A"), dim = rgb("A89A7C"),
+  gold = rgb("FFD100"), goldHover = rgb("FFE04D"), onGold = rgb("1A1000"),
+  good = rgb("47D16C"), bad = rgb("FF6F61"), warn = rgb("F0923E"), info = rgb("6FB8F5"),
+  intel = rgb("5CCFE6"),          -- cyan: market intelligence (strategy tags, analysis), as the dashboard's --intel
+  btn = rgb("2A2015"), btnHover = rgb("37291A"),
+  -- the classic frame (game-inspired, overhaul "classic"): a bronze-gold trim inside a black edge, and the red
+  -- button of the game's own panels for the primary action (no token: the dashboard draws these in CSS)
+  trim = rgb("8A6A2E"), edge = rgb("000000"), btnRed = rgb("7A1610"), btnRedHover = rgb("9A2016"),
   -- overlays on whatever is underneath (white / black with alpha)
-  hover = { 1, 1, 1, 0.06 }, ghostHover = { 1, 1, 1, 0.08 }, stripe = { 1, 1, 1, 0.022 }, thumb = { 1, 1, 1, 0.18 },
+  hover = { 1, 0.86, 0.59, 0.07 }, ghostHover = { 1, 0.86, 0.59, 0.09 }, stripe = { 1, 0.86, 0.59, 0.025 }, thumb = { 1, 0.86, 0.59, 0.22 },
   track = { 1, 1, 1, 0.10 }, input = { 0, 0, 0, 0.35 }, shade = { 0, 0, 0, 0.45 }, clear = { 0, 0, 0, 0 },
 }
 ui.C = C
@@ -160,6 +164,31 @@ local function border(frame, c)
   return edges
 end
 
+-- a 1 px frame of colour `c`, `d` px inside `frame` (the classic trim inside the outer edge)
+function ui.inset(frame, d, c)
+  local h = CreateFrame("Frame", nil, frame)
+  h:SetPoint("TOPLEFT", d, -d)
+  h:SetPoint("BOTTOMRIGHT", -d, d)
+  return border(h, c)
+end
+
+-- The game's own dark dialog background, tiled and tinted warm over the solid fill (a game texture every client
+-- ships; if a client lacks it, or tiling, the solid fill under it is what shows)
+local DIALOG_BG = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark"
+function ui.classicBackground(frame)
+  local t = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
+  t:SetPoint("TOPLEFT", 2, -2)
+  t:SetPoint("BOTTOMRIGHT", -2, 2)
+  -- SetTexture answers false (it doesn't raise) for a file the client lacks: then the texture is hidden
+  local okCall, loaded = pcall(t.SetTexture, t, DIALOG_BG, true, true)
+  if not okCall then okCall, loaded = pcall(t.SetTexture, t, DIALOG_BG) end
+  if not okCall or loaded == false then t:Hide() end
+  if t.SetHorizTile then pcall(t.SetHorizTile, t, true); pcall(t.SetVertTile, t, true) end
+  t:SetVertexColor(1, 0.86, 0.62, 0.55)
+  frame.classicBg = t
+  return t
+end
+
 function ui.text(parent, size, color, justify)
   local fs = parent:CreateFontString(nil, "OVERLAY", size == "large" and "GameFontNormalLarge"
     or size == "small" and "GameFontHighlightSmall" or size == "tiny" and "GameFontDisableSmall" or "GameFontHighlight")
@@ -180,14 +209,21 @@ function ui.window(name, parent, w, h, title, opts)
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
   f.bgTex = fill(f, C.bg)
-  f.edges = border(f, C.border)          -- the neutral border: gold is for the title and the active markers
+  ui.classicBackground(f)
+  f.edges = border(f, C.edge)            -- classic frame: a black outer edge with a bronze-gold trim inside it
+  f.trim = ui.inset(f, 1, C.trim)
   local hd = CreateFrame("Frame", nil, f)
-  hd:SetPoint("TOPLEFT", 1, -1)
-  hd:SetPoint("TOPRIGHT", -1, -1)
+  hd:SetPoint("TOPLEFT", 2, -2)
+  hd:SetPoint("TOPRIGHT", -2, -2)
   hd:SetHeight(28)
-  fill(hd, C.header)
+  fill(hd, ui.tint(C.header, 0.92))
+  local shine = hd:CreateTexture(nil, "ARTWORK")      -- the faint light along the top of a game frame's title bar
+  ui.paint(shine, ui.tint(C.gold, 0.10))
+  shine:SetPoint("TOPLEFT")
+  shine:SetPoint("TOPRIGHT")
+  shine:SetHeight(1)
   local sep = hd:CreateTexture(nil, "ARTWORK")
-  ui.paint(sep, C.line)
+  ui.paint(sep, C.trim)
   sep:SetPoint("BOTTOMLEFT")
   sep:SetPoint("BOTTOMRIGHT")
   sep:SetHeight(1)
@@ -264,11 +300,27 @@ function ui.button(parent, text, w, h, kind, template)
   kind = kind or "secondary"
   local b = CreateFrame("Button", nil, parent, template)
   b:SetSize(w or 110, h or 24)
-  local base = kind == "primary" and C.gold or kind == "ghost" and C.clear or C.btn
-  local hover = kind == "primary" and C.goldHover or kind == "ghost" and C.ghostHover or C.btnHover
+  -- primary: the game's red panel button with gold text (its texture over a solid red, which shows if a client
+  -- lacks the texture); secondary: dark with the bronze trim; ghost: no fill until hovered
+  local base = kind == "primary" and C.btnRed or kind == "ghost" and C.clear or C.btn
+  local hover = kind == "primary" and C.btnRedHover or kind == "ghost" and C.ghostHover or C.btnHover
   b.bg = fill(b, base)
-  if kind ~= "ghost" then border(b, kind == "primary" and ui.tint(C.onGold, 0.25) or C.line) end
-  b.label = ui.text(b, "small", kind == "primary" and C.onGold or C.text, "CENTER")
+  -- the game's art is one piece with rounded ends: drawn only where it doesn't stretch out of shape (up to 140 x 26);
+  -- a wider or taller primary button is the solid red with its black edge
+  if kind == "primary" and (w or 110) <= 140 and (h or 24) <= 26 then
+    local function art(layer, file)
+      local t = b:CreateTexture(nil, layer, nil, layer == "BACKGROUND" and 1 or nil)
+      t:SetAllPoints()
+      local okCall, loaded = pcall(t.SetTexture, t, file)
+      if not okCall or loaded == false then t:Hide() else t:SetTexCoord(0, 0.625, 0, 0.6875) end
+      return t
+    end
+    b.art = art("BACKGROUND", "Interface\\Buttons\\UI-Panel-Button-Up")
+    b.hi = art("HIGHLIGHT", "Interface\\Buttons\\UI-Panel-Button-Highlight")
+    b.hi:SetBlendMode("ADD")
+  end
+  if kind ~= "ghost" then border(b, kind == "primary" and C.edge or C.trim) end
+  b.label = ui.text(b, "small", kind == "primary" and C.gold or C.text, "CENTER")
   b.label:SetPoint("CENTER")
   b.label:SetText(text or "")
   b.kind, b.enabled = kind, true
@@ -288,6 +340,10 @@ function ui.button(parent, text, w, h, kind, template)
     self.enabled = on and true or false
     if on then self:Enable() else self:Disable() end
     self:SetAlpha(on and 1 or 0.45)
+    -- a disabled primary button: the red art greyed and no hover glow, its label dim
+    if self.art and self.art.SetDesaturated then self.art:SetDesaturated(not on) end
+    if self.hi then self.hi:SetShown(on) end
+    if self.kind == "primary" then ui.textColor(self.label, on and C.gold or C.dim) end
   end
   function b:SetTip(title, body) self.tip = title and { title, body } or nil end
   return b
@@ -349,7 +405,7 @@ function ui.tabs(parent, names, onSelect, width)
     self.selected = i
     for j, b in ipairs(self.buttons) do
       local on = (j == i)
-      local c = on and C.text or C.muted
+      local c = on and C.gold or C.muted               -- the selected tab reads in the game's gold
       b.label:SetTextColor(c[1], c[2], c[3])
       b.underline:SetShown(on)
       b.bg:SetShown(on)

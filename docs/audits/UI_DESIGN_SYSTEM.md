@@ -1,5 +1,9 @@
 # UI design system: one proposed token set
 
+> **Superseded in part (0.28, classic look):** the token *names* below still hold; their *values* changed to the
+> classic, game-inspired palette (`web/app.css` section 1 and the frames of section 11; the addon mirrors them in
+> `Style.lua` `ui.C`). `tools/ui_contrast.py` measures the current values; the tables below are the 2026-12-09 ones.
+
 Date: 2026-12-09. Proposal only; nothing has been changed. Evidence and measurements are in
 [UI_AUDIT.md](UI_AUDIT.md). Contrast figures are WCAG 2 ratios computed from the hex values by
 `/tmp/uiaudit/scripts/contrast.py` (AA: 4.5 for text, 3 for large text and for UI parts such as focus rings).

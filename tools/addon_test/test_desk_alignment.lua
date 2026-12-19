@@ -183,7 +183,7 @@ end
 
 function T.palette_has_the_intel_colour_and_one_row_height(ns)
   local ui = ns.ui
-  expectEq(ui.hex(ui.C.intel), "|cff55c8f2", "the dashboard's --intel")
+  expectEq(ui.hex(ui.C.intel), "|cff5ccfe6", "the dashboard's --intel")
   expectEq(ui.ROW_H, 24)
   local _, tb = open(ns, "flips")
   expectEq(tb.lines[1]:GetHeight(), ui.ROW_H, "tab tables use the shared row height")

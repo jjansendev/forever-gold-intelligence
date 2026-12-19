@@ -40,9 +40,9 @@ def test_addon_palette_parity_covers_the_whole_palette():
     spec.loader.exec_module(mod)
     css = (ROOT / "web" / "app.css").read_text("utf-8")
     lua = (ROOT / "addon" / "GoldIntel" / "Style.lua").read_text("utf-8")
-    assert {"bg", "panel", "raised", "text", "muted", "dim", "gold", "good", "bad", "warn", "info", "btnHover"} <= set(mod.MIRROR)
+    assert {"bg", "panel", "raised", "text", "muted", "dim", "gold", "good", "bad", "warn", "info", "btnHover", "trim"} <= set(mod.MIRROR)
     _, fails, _ = mod.check(css, lua)
     assert not [k for k in fails if k.startswith("addon ")], fails
-    drifted = lua.replace('btnHover = rgb("253040")', 'btnHover = rgb("263040")').replace('gold = rgb("D6AA55")', 'gold = rgb("D6AA56")')
+    drifted = lua.replace('btnHover = rgb("37291A")', 'btnHover = rgb("38291A")').replace('gold = rgb("FFD100")', 'gold = rgb("FFD101")')
     _, fails, _ = mod.check(css, drifted)
     assert {"addon btnHover != --raised-2", "addon gold != --gold"} <= set(fails), fails

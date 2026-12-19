@@ -117,7 +117,8 @@ When working on the WoW Forever Gold Intel interface:
 
 1. Read the existing implementation before making changes.
 2. Use the established design system.
-3. Maintain a premium dark fintech trading terminal aesthetic.
+3. Maintain the classic, game-inspired look (warm dark stone, bronze-trimmed frames, the game's gold titles, the red
+   button for the one primary action) with a trading desk's data density: `web/app.css` sections 1 and 11, `Style.lua` `ui.C`.
 4. Preserve all existing application functionality.
 5. Preserve market data integrity.
 6. Do not fabricate auction house prices, profit values, or market statistics.
