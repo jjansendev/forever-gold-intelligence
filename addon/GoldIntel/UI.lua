@@ -198,8 +198,11 @@ P[1] = {
     local uc, mt = 0, 0                    -- the badge's count (GB-134): undercut + matched, here
     if ns.undercutCount then uc, mt = ns.undercutCount() end
     local u = uc + mt
-    p.tile.undercut:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none",
-      u > 0 and (mt > 0 and (uc .. " undercut, " .. mt .. " matched here") or "here: see My auctions") or "at this house",
+    -- never "none" while some of your items were not checked in the last 15 minutes: "none" would say they are fine
+    local nc = u == 0 and ns.uncheckedNote and ns.uncheckedNote() or nil
+    p.tile.undercut:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or nc or "none",
+      u > 0 and (mt > 0 and (uc .. " undercut, " .. mt .. " matched here") or "here: see My auctions")
+        or (nc and (ns.scan.ahOpen and "here: Check next searches them" or "at the AH: Check next") or "at this house"),
       u > 0 and C.warn or C.text)
     local s = ns.session
     p.tile.farming:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",

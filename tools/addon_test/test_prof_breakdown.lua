@@ -21,7 +21,7 @@ function T.breakdown_prices_each_reagent_from_the_cheapest_known_source(ns)
   rec(ns, 2963, { { 2589, 2 }, { 2320, 1 } }, 2996)           -- Bolt of Linen: 2 linen + 1 thread
   local b = ns.recipeBreakdown(2963, "horde")
   expectEq(b.lines[1].unit, 100, "linen: the lowest listed here")
-  expectEq(b.lines[1].src, "AH")
+  expectEq(b.lines[1].src:find("^AH, ") ~= nil, true, "the app's price names its age (round 2): " .. b.lines[1].src)
   expectEq(b.lines[2].unit, 10, "thread: the vendor's 10c beats the AH's 25c")
   expectEq(b.lines[2].src, "vendor")
   expectEq(b.cost, 210)
@@ -31,7 +31,7 @@ function T.breakdown_prices_each_reagent_from_the_cheapest_known_source(ns)
   expectEq(b.vendor, 40, "what a vendor pays for the output")
   expectEq(b.dpd, 6)
   local text = table.concat(ns.breakdownText(b, "horde"), "\n")
-  expect(text:find("each, vendor)", 1, true) and text:find("each, AH)", 1, true), text)
+  expect(text:find("each, vendor)", 1, true) and text:find("each, AH, ", 1, true), text)   -- (round 2: the app's age is in the label)
   expect(text:find("Net after the 5% cut", 1, true) and text:find("Profit if it sells", 1, true), text)
 end
 
@@ -46,14 +46,17 @@ end
 
 function T.auctionator_fills_in_and_the_apps_profit_wins(ns)
   rec(ns, 3001, { { 55555, 3 } }, 66666)
-  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function(_, id) return ({ [55555] = 20, [66666] = 200 })[id] end } } }
+  -- SPEC-2 A4: from the record kept for this house (the live API price has no house)
+  local t = ns.now() - 7200
+  GoldIntelDB.atr = { horde = { t = t, n = 2, p = { [55555] = 20, [66666] = 200 }, ts = { [55555] = t, [66666] = t } } }
   local b = ns.recipeBreakdown(3001, "horde")
-  expectEq(b.lines[1].src, "Auctionator")
-  expectEq(b.valueSrc, "Auctionator")
+  -- the label now carries the price's age (review fix)
+  expectEq(b.lines[1].src, "your Auctionator scan, 2 h ago")
+  expectEq(b.valueSrc, "your Auctionator scan, 2 h ago")
   local p, est = ns.recipeProfit(3001)
   expectEq(p, math.floor(200 * 0.95) - 60)
   expect(est, "marked as worked out in game")
-  Auctionator = nil
+  GoldIntelDB.atr = nil
   local ap, aest = ns.recipeProfit(9999)
   expect(ap == 300 and not aest, "the app's profit for a recipe it priced")
 end

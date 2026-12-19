@@ -579,8 +579,9 @@ function D.depositFor(itemID, kind, qty)
   return nil, nil, "unverified"
 end
 
--- Auctionator's last scanned price for an item (its public API, Auctionator.API.v1), for items the app's file has
--- no price for: (copper, age in days or nil) or nil. Feature-detected and pcall-guarded: an Auctionator without
+-- Auctionator's own price for an item (its public API, Auctionator.API.v1): (copper, age in days or nil) or nil.
+-- It has NO house (Auctionator keeps one list per player faction), so it is shown nowhere as a price of this house:
+-- only the /gi price diagnostic reads it, labelled "house unknown" (SPEC-2 A4). Feature-detected and pcall-guarded: an Auctionator without
 -- that API (or none at all) gives nil, never an error. NOT verified on the Forever client.
 function D.auctionator(itemID)
   local api = type(Auctionator) == "table" and type(Auctionator.API) == "table" and Auctionator.API.v1 or nil

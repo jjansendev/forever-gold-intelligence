@@ -44,21 +44,29 @@ function T.no_estimate_where_the_formula_is_not_confirmed(ns)
   expect(line(ns.tooltipLines(2589, 1), "Net if sold here") == nil, "the option turns it off")
 end
 
+local function kept(ns, id, price, ageSec, kind)
+  GoldIntelDB.atr = GoldIntelDB.atr or {}
+  GoldIntelDB.atr[kind or "horde"] = { t = ns.now() - ageSec, n = 1, p = { [id] = price }, ts = { [id] = ns.now() - ageSec } }
+end
+
 function T.auctionator_fills_in_for_items_the_app_has_no_price_for(ns)
-  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function(_, id) return id == 4306 and 777 or nil end,
-                                 GetAuctionAgeByItemID = function() return 5 end } } }
+  kept(ns, 4306, 777, 5 * 86400)
   local lines = ns.tooltipLines(4306, 1)
   local p = line(lines, "Auctionator price")
   expect(p and p[2]:find(ns.money(777), 1, true) and p[2]:find("old", 1, true), p and p[2] or "none")
-  expect(lines[1][2]:find("Auctionator scan, 5d old", 1, true), lines[1][2])
-  expect(line(lines, "Net if sold here"), "net after the cut on Auctionator's price")
+  expect(lines[1][2]:find("Auctionator scan 5 days ago", 1, true), lines[1][2])
+  -- changed with the review fixes: 5 days is over the 12 h a price may decide anything: shown with its age, no net
+  expect(line(lines, "Net if sold here") == nil, "no net from a price over 12 h old")
+  kept(ns, 4306, 777, 3600)
+  expect(line(ns.tooltipLines(4306, 1), "Net if sold here"), "net after the cut on a price 1 h old")
+  kept(ns, 4306, 777, 5 * 86400)
   -- an item the app prices: the app's price, not Auctionator's
   expect(line(ns.tooltipLines(2589, 1), "Auctionator price") == nil, "the app's own price comes first")
   GoldIntelDB.settings.tooltipAuctionator = false
   expectEq(#ns.tooltipLines(4306, 1), 0, "the option turns it off")
-  Auctionator = nil
   GoldIntelDB.settings.tooltipAuctionator = true
-  expectEq(#ns.tooltipLines(4306, 1), 0, "no Auctionator: nothing")
+  GoldIntelDB.atr = nil
+  expectEq(#ns.tooltipLines(4306, 1), 0, "nothing kept: nothing")
 end
 
 function T.the_options_panel_names_the_sources(ns)

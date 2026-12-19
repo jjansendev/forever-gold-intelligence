@@ -12,22 +12,37 @@ local D = ns.data
 local panel, selected = nil, nil
 
 -- A reagent's unit price here and where it comes from: the cheapest of a vendor that sells it (D.vendorBuy), the
--- app's price at this house (lowest listed, else market value) and, when the app has none, Auctionator's.
+-- app's price at this house (lowest listed, else market value) and, when the app has none, the one kept from
+-- Auctionator's scans at this house (never Auctionator's live API price: it has no house).
 -- nil when nothing is known: never 0.
+-- Third result: the age in seconds of an auction price (nil for a vendor price, or when the app's age is unknown).
+-- Every auction price names its age in the label: the app's ("AH, 20 h ago": the item's own age when the file has
+-- it, else the file's time for this house), a live search's ("your search, 3 min ago"), a kept scan's ("your
+-- Auctionator scan, 2 h ago"). appLabel is for the app's own values (e.mv too); only e.min can be a live search's.
+local function appLabel(e, kind)
+  local age = D.rowAge(e.ag, kind)
+  return "AH, " .. (age and ns.ago(age) or "age unknown"), age
+end
+local function lowestLabel(e, kind)
+  if e.min and e.minLive and e.minT then return "your search, " .. ns.ago(ns.now() - e.minT), ns.now() - e.minT end
+  return appLabel(e, kind)
+end
 function ns.reagentPrice(itemID, kind)
-  local best, src
+  local best, src, age
   local e = D.item(itemID, kind)
   local ah = e and (e.min or e.mv)
-  if ah then best, src = ah, "AH" end
-  local atr = ns.auctionatorNewer and ns.auctionatorNewer(itemID, kind)
-  if atr then best, src = atr, "your Auctionator scan" end      -- newer than the app's prices
-  if not best then
-    local p = D.auctionator(itemID)
-    if p then best, src = p, "Auctionator" end
+  if ah then best = ah; src, age = lowestLabel(e, kind) end
+  -- a kept price counts only up to 12 h old (D.LIVE_MAX), and its age is in the label; older is no price at all
+  local atr, atrAge = nil, nil
+  if ns.auctionatorNewer then atr, atrAge = ns.auctionatorNewer(itemID, kind) end    -- newer than the app's prices
+  if atr then best, src, age = atr, "your Auctionator scan, " .. ns.ago(atrAge), atrAge end
+  if not best and ns.auctionatorKept then                       -- the app has none: this house's kept price
+    local p, a = ns.auctionatorKept(itemID, kind, D.LIVE_MAX)
+    if p then best, src, age = p, "your Auctionator scan, " .. ns.ago(a), a end
   end
   local vb = D.vendorBuy(itemID)
-  if vb and vb > 0 and (not best or vb < best) then best, src = vb, "vendor" end
-  return best, src
+  if vb and vb > 0 and (not best or vb < best) then best, src, age = vb, "vendor", nil end
+  return best, src, age
 end
 
 -- One recipe worked out in game at house `kind`, from your saved recipe (reagents, output, quantity made) and the
@@ -40,11 +55,15 @@ function ns.recipeBreakdown(rid, kind)
   local c = ns.char and ns.char()
   local rec = c and type(c.recipes) == "table" and (c.recipes[rid] or c.recipes[tostring(rid)])
   if type(rec) ~= "table" or type(rec.reagents) ~= "table" or #rec.reagents == 0 then return nil end
-  local lines, cost, complete = {}, 0, true
+  -- usesKept: some price here is from the kept scan. fresh: every auction price here (the app's too) is at most 12 h
+  -- old: only then is the estimate a better word than the app's own profit
+  local lines, cost, complete, usesKept, fresh = {}, 0, true, false, true
   for _, rg in ipairs(rec.reagents) do
     local id, q = tonumber(rg[1]), tonumber(rg[2])
     if id and q and q > 0 then
-      local u, src = ns.reagentPrice(id, kind)
+      local u, src, age = ns.reagentPrice(id, kind)
+      if src and src:find("^your Auctionator") then usesKept = true end
+      if u and src ~= "vendor" and (not age or age > D.LIVE_MAX) then fresh = false end
       lines[#lines + 1] = { id = id, q = q, unit = u, total = u and u * q or nil, src = src }
       if u then cost = cost + u * q else complete = false end
     end
@@ -52,19 +71,31 @@ function ns.recipeBreakdown(rid, kind)
   local out = tonumber(rec.out)
   local qty = ((tonumber(rec.qmin) or 1) + (tonumber(rec.qmax) or tonumber(rec.qmin) or 1)) / 2
   local e = out and D.item(out, kind)
-  local value, vsrc = e and e.mv, "AH"
-  local atrOut = out and ns.auctionatorNewer and ns.auctionatorNewer(out, kind)
-  if atrOut then value, vsrc = atrOut, "your Auctionator scan" end
-  if not value and out then
-    local p = D.auctionator(out)
-    if p then value, vsrc = p, "Auctionator" end
+  local value, vsrc, vage = e and e.mv, nil, nil
+  if value then vsrc, vage = appLabel(e, kind) end         -- the app's market value: never a live search's age
+  -- a kept output price is capped by the same lone-high rule the app's market value is (D.resale: five times the
+  -- median): no second rule. With no median known the price stays, labelled as it is.
+  local function capped(p, a)
+    local label = "your Auctionator scan, " .. ns.ago(a)
+    local r = e and e.med and D.resale({ mv = p, med = e.med }, kind)
+    if r and r.flags and r.flags.lone_high then return r.value, label .. ", capped at the median" end
+    return p, label
   end
+  local atrOut, outAge
+  if out and ns.auctionatorNewer then atrOut, outAge = ns.auctionatorNewer(out, kind) end
+  if atrOut then value, vsrc = capped(atrOut, outAge); vage = outAge end
+  if not value and out and ns.auctionatorKept then
+    local p, a = ns.auctionatorKept(out, kind, D.LIVE_MAX)
+    if p then value, vsrc = capped(p, a); vage = a end
+  end
+  if value and (not vage or vage > D.LIVE_MAX) then fresh = false end
   local net = value and math.floor(value * qty * (1 - D.cutRate(kind))) or nil
   local cat = out and GoldIntelDB.items and GoldIntelDB.items[out]
   local vend = cat and tonumber(cat.sell)
   return { lines = lines, cost = complete and cost or nil, partial = cost, complete = complete, out = out, qty = qty,
            value = value, valueSrc = vsrc, net = net, vendor = (vend and vend > 0) and math.floor(vend * qty) or nil,
-           profit = (complete and net) and (net - cost) or nil, dpd = e and e.dpd or nil }
+           profit = (complete and net) and (net - cost) or nil, dpd = e and e.dpd or nil,
+           usesKept = usesKept or (vsrc ~= nil and vsrc:find("^your Auctionator") ~= nil), fresh = fresh }
 end
 
 -- The breakdown as tooltip lines (plain strings)
@@ -93,16 +124,19 @@ end
 function ns.recipeProfit(rid, kind)
   kind = kind or D.playerKind()
   local r = D.recipe(rid, kind)
-  -- your Auctionator scan is newer than the app's prices: the in-game breakdown (it uses that scan) comes first
+  -- the in-game breakdown comes first only when a price in it really came from your kept Auctionator scan (newer than
+  -- the app's, within 12 h): not because the record as a whole is newer (a search of an unrelated item says nothing
+  -- about this recipe)
+  -- and every auction price in it (the app's too) is at most 12 h old: a breakdown that blends a 5-minute scan price
+  -- with 5-day-old app prices is not newer information, so then the app's profit stands
   local kept = type(GoldIntelDB.atr) == "table" and GoldIntelDB.atr[kind]
-  local appAge = D.age(kind)
-  local newer = type(kept) == "table" and type(kept.t) == "number" and (not appAge or ns.now() - kept.t < appAge)
-  if newer then
-    local b = ns.recipeBreakdown(rid, kind)
-    if b and b.profit then return b.profit, true, b.cost end
+  local b
+  if type(kept) == "table" and type(kept.ts) == "table" then
+    b = ns.recipeBreakdown(rid, kind)
+    if b and b.usesKept and b.fresh and b.profit then return b.profit, true, b.cost end
   end
   if r then return r.profit, false, r.cost end
-  local b = ns.recipeBreakdown(rid, kind)
+  b = b or ns.recipeBreakdown(rid, kind)               -- the app has none: the estimate, its ages shown in the labels
   if b and b.profit then return b.profit, true, b.cost end
   return nil
 end
@@ -145,14 +179,17 @@ local function refresh()
   local rows = ns.profRows(learnedIDs())      -- (ids, names): one GetRecipeInfo pass
   local list = {}
   for _, d in ipairs(rows) do
-    local r = D.recipe(d.id, D.playerKind())
+    local app = D.recipe(d.id, D.playerKind())
+    -- an estimate row (d.est) is not the app's number: it shows none of the app's confidence, caution or its cost
+    local r = (not d.est) and app or nil
     -- the app's confidence in the craft (its weakest price leg), when the file has it
     local badge = r and r.conf and ns.trustBadge({ conf = r.conf, age = r.age, basis = r.basis, vd = r.vd }) or ""
     local why = r and r.flags and D.why(r.flags) or ""
     local tip = r and { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.ui.pnl(d.profit),
-              why ~= "" and ("Caution: " .. why) or nil } or { "Worked out in game (the app hasn't priced it):" }
+              why ~= "" and ("Caution: " .. why) or nil } or { app and "Worked out in game from newer scan prices than the app's:"
+                or "Worked out in game (the app hasn't priced it):" }
     for _, line in ipairs(ns.breakdownText(ns.recipeBreakdown(d.id), D.playerKind())) do tip[#tip + 1] = line end
-    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = (((r and r.vd and r.vd ~= "ok") or d.est) and "~ " or "") .. d.name,
+    list[#list + 1] = { id = app and app.out ~= 0 and app.out or nil, left = (((r and r.vd and r.vd ~= "ok") or d.est) and "~ " or "") .. d.name,
       right = ns.ui.pnl(d.profit)
         .. (badge ~= "" and ("  " .. badge) or "") .. (d.est and ("  " .. ns.ui.hex(C.muted) .. "est.|r") or ""),
       tip = tip, hint = "Click to open the recipe", recipe = d.id }

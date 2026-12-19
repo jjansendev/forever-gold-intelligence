@@ -1027,23 +1027,49 @@ def _import_deposits(ctx: _Ctx, db: dict) -> None:
     ctx.rep.deposits = import_saved(repo, db.get("deposits"), _dep_market)
 
 
+def _atr_table(v) -> dict | None:
+    """An Auctionator table keyed by item id: a dict (keys int or str) or a Lua array (keys 1..n) as {id: value},
+    or None when it is neither."""
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, list):
+        return {i: x for i, x in enumerate(v, start=1)}
+    return None
+
+
 def _import_auctionator(ctx: _Ctx, db: dict) -> None:
     """Your Auctionator scans as the addon kept them (Auctionator.lua: GoldIntelDB.atr[house kind] = {t, n, p =
-    {item: copper}}), into auctionator_price: per house, per item, the newest scan wins; an older scan never
-    replaces a newer one. Malformed entries are skipped and counted."""
+    {item: copper}, ts = {item: unix s}}), into auctionator_price: per house, per item, the newest observation wins;
+    an older one never replaces a newer row. SPEC-2 C1: each item's own time comes from ts; t (the newest of the
+    record) is used only for a record with no ts at all (an older addon). In a record with ts, an item absent from
+    it is an older addon's leftover: skipped, not counted (it would warn on every import). An item whose ts is
+    invalid is skipped and counted. Neither is ever given t. A time later than the file's savedAt (+ skew) is cut to that,
+    as for other state records (GB-074). Malformed entries are skipped and counted."""
     repo = ctx.repo
     region = ctx.file_region()
     now = int(__import__("time").time() * 1000)
+    cap = _state_cap(ctx)
     n = 0
     for house, r in db["atr"].items():
         if house not in ("alliance", "horde", "neutral") or not isinstance(r, dict):
             ctx.missing("auctionator")
             continue
+        prices = _atr_table(r.get("p"))
+        has_ts = r.get("ts") is not None
         t = _t_ms(r.get("t"))
-        prices = r.get("p")
-        if t is None or not isinstance(prices, dict):
+        if prices is None or (not has_ts and t is None):
             ctx.missing("auctionator")
             continue
+        t = min(t, cap) if t is not None else None
+        times: dict[int, int] = {}
+        stamped: set[int] = set()                 # items ts names at all, valid or not
+        if has_ts:
+            for k, v in (_atr_table(r.get("ts")) or {}).items():
+                iid, sec = _int(k), (None if isinstance(v, bool) or not isinstance(v, (int, float)) else _t_ms(v))
+                if iid is not None:
+                    stamped.add(iid)
+                if iid is not None and iid > 0 and sec is not None:
+                    times[iid] = max(times.get(iid, 0), min(sec, cap))
         m = canonical_market(region, ctx.ruleset, house, ctx.file_realm())
         if repo.get_market(m.market_id) is None:
             repo.upsert_market(m)
@@ -1053,7 +1079,12 @@ def _import_auctionator(ctx: _Ctx, db: dict) -> None:
             if iid is None or iid <= 0 or isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 10**12:
                 ctx.missing("auctionator")
                 continue
-            rows.append((m.market_id, iid, int(v), t, now))
+            when = times.get(iid) if has_ts else t
+            if when is None:                      # never t: see above
+                if iid in stamped:
+                    ctx.missing("auctionator")
+                continue
+            rows.append((m.market_id, iid, int(v), when, now))
         repo.conn.executemany(
             """INSERT INTO auctionator_price (market_id, item_id, price, scanned_at, imported_at) VALUES (?,?,?,?,?)
                ON CONFLICT(market_id, item_id) DO UPDATE SET price=excluded.price, scanned_at=excluded.scanned_at,

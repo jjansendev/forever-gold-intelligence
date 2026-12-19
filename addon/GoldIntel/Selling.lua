@@ -60,6 +60,7 @@ end
 
 -- Lowest price someone else lists the item at here (nil: nobody, or not read yet), and its age.
 function ns.lowestOther(itemID)
+  ns.pruneKept()                          -- a price kept from Auctionator's scan counts for 15 minutes only
   return A.others[itemID], ns.priceAge(itemID)
 end
 
@@ -67,6 +68,7 @@ end
 -- when your rule says so (they expire before anyone buys yours). nil = nobody else, or not read.
 function ns.postLowest(itemID, rule)
   rule = rule or ns.ruleFor(itemID)
+  ns.pruneKept()
   if rule.ignore_short and A.othersLong[itemID] ~= nil then
     return A.othersLong[itemID] or nil, ns.priceAge(itemID)
   end
@@ -76,6 +78,7 @@ end
 -- true when the last search's only cheaper competitors were about to expire (so they were ignored)
 function ns.ignoredShort(itemID)
   local rule = ns.ruleFor(itemID)
+  ns.pruneKept()
   return rule.ignore_short and (A.othersShort[itemID] or 0) > 0 and A.others[itemID] ~= nil
      and (A.othersLong[itemID] == false or A.others[itemID] < A.othersLong[itemID]) or false
 end
@@ -245,6 +248,7 @@ function ns.sellRows()
   local rows = {}
   for id, b in pairs(ns.sellableBags()) do
     local e = D.item(id)
+    ns.pruneKept()
     if e or A.others[id] or A.results[id] then
       local rule = ns.ruleFor(id)
       local qty = b.have - (rule.keep or 0)
@@ -451,9 +455,11 @@ function ns.noteBrowse(id, price, owner)
   if not mine then return end
   if price < mine then
     A.others[id], A.browseAt[id], A.browseOnly[id] = price, ns.now(), nil
+    A.keptAt[id] = nil                                 -- a browse reading, not a kept price, stands behind it
     A.othersLong[id], A.othersShort[id] = nil, nil     -- a browse shows no time left: use its price
   elseif owner then
     A.others[id], A.browseAt[id], A.browseOnly[id] = nil, ns.now(), true
+    A.keptAt[id] = nil
     A.othersLong[id], A.othersShort[id] = nil, nil
   else
     return
@@ -462,6 +468,7 @@ function ns.noteBrowse(id, price, owner)
 end
 
 local CHECK_AGE = 15 * 60
+ns.CHECK_AGE = CHECK_AGE                  -- shared: the undercut check on Auctionator's kept prices uses it too
 -- Every item you have listed, with what's known about the competition:
 -- state = "undercut" | "matched" | "lowest" | "unchecked"
 -- Mine and cancel rows are asked for several times per window refresh (list, action label, badges):
@@ -521,6 +528,7 @@ end
 -- seller is under (undercut) or at (matched). From your auction list once the AH sent it, else from the last
 -- scan / searches. Returns undercut, matched, source ("live" | "scan").
 function ns.undercutCount()
+  ns.pruneKept()
   local u, m = 0, 0
   if S.ownedAt or #S.owned > 0 then
     for _, g in ipairs(ns.mineRows()) do
@@ -536,6 +544,16 @@ function ns.uncheckedCount()
   local n = 0
   for _, g in ipairs(ns.mineRows()) do if g.state == "unchecked" then n = n + 1 end end
   return n
+end
+
+-- "3 not checked" for the badge and Home, or nil when every listing was checked in the last 15 minutes (or you have
+-- none). Before the AH sent your auction list, only the saved number of listings is known: "not checked".
+function ns.uncheckedNote()
+  if S.ownedAt or #S.owned > 0 then
+    local n = ns.uncheckedCount()
+    return n > 0 and (n .. " not checked") or nil
+  end
+  return ns.auctionsListed and ns.auctionsListed() > 0 and "not checked" or nil
 end
 
 -- Your auctions worth cancelling now: undercut or matched, and your rules would repost lower (not

@@ -7,16 +7,28 @@ local function line(lines, label)
   for _, l in ipairs(lines) do if l[1] and l[1]:find(label, 1, true) then return l end end
 end
 
+local function kept(ns, id, price, ageSec, kind)
+  GoldIntelDB.atr = GoldIntelDB.atr or {}
+  GoldIntelDB.atr[kind or "horde"] = { t = ns.now() - ageSec, n = 1, p = { [id] = price }, ts = { [id] = ns.now() - ageSec } }
+end
+
 function T.no_app_file_still_shows_auctionators_price(ns)
   GoldIntelData = nil
-  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function(_, id) return id == 2589 and 150 or nil end,
-                                 GetAuctionAgeByItemID = function() return 1 end } } }
+  kept(ns, 2589, 150, 86400)                     -- SPEC-2 A4: the record kept for this house, with its own age
   local lines = ns.tooltipLines(2589, 1)
-  Auctionator = nil
   expect(line(lines, "Auctionator price") and line(lines, "Auctionator price")[2]:find(ns.money(150), 1, true), "Auctionator's price without the app's file")
-  expect(lines[1].header and lines[1][2]:find("Auctionator scan, 1d old", 1, true), lines[1][2])
-  expect(line(lines, "Net if sold here"), "net after the cut")
+  expect(lines[1].header and lines[1][2]:find("Auctionator scan 24 h ago", 1, true), lines[1][2])
+  -- changed with the review fixes: 24 h is over the 12 h a price may decide anything: shown with its age, no net
+  expect(line(lines, "Net if sold here") == nil, "no net from a price over 12 h old")
+  kept(ns, 2589, 150, 3600)
+  expect(line(ns.tooltipLines(2589, 1), "Net if sold here"), "net after the cut from a price 1 h old")
+  GoldIntelDB.atr = nil
   expectEq(#ns.tooltipLines(2589, 1), 0, "nothing known: nothing shown")
+  -- the live API price has no house: never shown as a price of this one
+  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function() return 150 end, GetAuctionAgeByItemID = function() return 0 end } } }
+  local none = #ns.tooltipLines(2589, 1)
+  Auctionator = nil
+  expectEq(none, 0, "no kept record: the live API price is not shown")
 end
 
 function T._data()
@@ -24,9 +36,8 @@ function T._data()
 end
 
 function T.an_app_row_without_a_price_gets_the_fallback(ns)
-  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function() return 480 end } } }
+  kept(ns, 2772, 480, 600)
   local lines = ns.tooltipLines(2772, 1)
-  Auctionator = nil
   expect(line(lines, "Auctionator price"), "fallback under the app's header")
   local headers = 0
   for _, l in ipairs(lines) do if l.header then headers = headers + 1 end end

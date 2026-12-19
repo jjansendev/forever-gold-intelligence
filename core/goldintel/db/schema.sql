@@ -1190,13 +1190,12 @@ CREATE TABLE IF NOT EXISTS margin_alert (
 ) STRICT;
 
 -- ── your Auctionator scans (addon Auctionator.lua -> GoldIntelDB.atr; companion/importer._import_auctionator) ──
--- Auctionator's price for each item it scanned that day, as Auctionator's public API gave it in game right after
--- your scan; the newest per item and house. Lowest buyout only: Auctionator gives no quantity.
+-- The lowest price of each item in the browse results of your scans and searches at an open auction house; the newest per item and house (each item has its own time). Lowest buyout only, no quantity.
 CREATE TABLE IF NOT EXISTS auctionator_price (
     market_id   TEXT NOT NULL,
     item_id     INTEGER NOT NULL,
     price       INTEGER NOT NULL CHECK (price > 0),
-    scanned_at  INTEGER NOT NULL,              -- ms: when Auctionator's scan finished (the addon's clock)
+    scanned_at  INTEGER NOT NULL,              -- ms: when Auctionator saw THIS item's price (the addon's clock; rows imported before SPEC-2 C1 may carry their record's newest time)
     imported_at INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_id)
 ) STRICT;
