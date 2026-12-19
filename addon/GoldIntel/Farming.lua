@@ -193,6 +193,7 @@ ns.on("PLAYER_LOGIN", function()
       -- a session from before active time was kept: count up to the last save, none of the time since
       s.activeSec = math.max(0, math.min(now, GoldIntelDB.savedAt or s.startT) - s.startT)
       s.runT = nil
+      s.activeApprox = true        -- the save time is account-wide, so another character's logout may have cut it short or stretched it
     elseif s.runT then
       -- no logout fold (a crash): that stretch can't be told from time logged out, so it isn't counted
       ns.print("Farming session resumed; time since the last save isn't counted.")
@@ -201,13 +202,15 @@ ns.on("PLAYER_LOGIN", function()
     if s.pausedAt and s.pauseWhy == "afk" and ns.farmAfk and ns.farmAfk() == false then
       s.pausedAt, s.pauseWhy = nil, nil
     end
-    if not s.pausedAt then s.runT = now end
+    if not s.pausedAt then
+      if ns.farmAfk() == true then s.pausedAt, s.pauseWhy = now, "afk" else s.runT = now end
+    end
     ns.print("Resumed farming session")
   end
 end)
 
 -- AFK auto-pause: PLAYER_FLAGS_CHANGED + UnitIsAFK("player"), unverified in the Forever client (SPEC-3 Q1). A missing
--- event or function is not an error: Pause then stays manual only (ns.farmAfkOk says which).
+-- event or function is not an error: Pause then stays manual only.
 function ns.farmAfk()
   if type(UnitIsAFK) ~= "function" then return nil end
   local ok, r = pcall(UnitIsAFK, "player")
@@ -215,11 +218,7 @@ function ns.farmAfk()
   return r and true or false
 end
 local afkFrame = CreateFrame("Frame")
-ns.farmAfkOk = false
-do
-  local ok = pcall(afkFrame.RegisterEvent, afkFrame, "PLAYER_FLAGS_CHANGED")
-  ns.farmAfkOk = ok and type(UnitIsAFK) == "function"
-end
+pcall(afkFrame.RegisterEvent, afkFrame, "PLAYER_FLAGS_CHANGED")   -- a client without the event: no AFK pause, manual only
 afkFrame:SetScript("OnEvent", function(_, _, unit)
   if unit ~= nil and unit ~= "player" then return end
   if not ns.session then return end
@@ -237,7 +236,7 @@ function ns.farmFigures(s, now)
   now = now or ns.now()
   local f = { rows = {}, unpriced = {}, unpricedN = 0 }
   f.active, f.legacy = ns.farmActive(s, now)
-  f.legacyLoggedOut = f.legacy and s.resumedT ~= nil
+  f.legacyLoggedOut = (f.legacy and s.resumedT ~= nil) or s.activeApprox == true
   f.state = (not s.endT) and ns.farmState(s) or "ended"
   f.lootCopper, f.otherCopper = s.lootCopper or 0, s.otherCopper or 0
   f.rateOk = f.active >= MIN_RATE_SEC
@@ -272,7 +271,7 @@ function ns.farmFigures(s, now)
   if next(s.items or {}) == nil then f.lootValue = 0
   elseif nPriced > 0 then f.lootValue = sum end          -- nil: items, none priced
   f.vendorOnly = nPriced > 0 and not anyAh
-  f.age = anyAh and ageMax or (nPriced == 0 and D.age(kind) or nil)
+  f.age = anyAh and ageMax or nil
   f.ageStale = f.age ~= nil and f.age > D.LIVE_MAX
   f.kind, f.cutLabel = kind, D.cutLabel(kind)
   if f.rateOk then
@@ -329,7 +328,7 @@ end
 -- E5: one line when a session ends
 function ns.farmSummary(s)
   local f = ns.farmFigures(s)
-  local parts = { "Session " .. minutes(f.active) .. "m active" }
+  local parts = { "Session " .. minutes(f.active) .. "m active" .. (f.legacyLoggedOut and " (time includes logged-out time)" or "") }
   if f.rateOk then
     parts[#parts + 1] = "coin " .. ns.money(f.coinH) .. "/h (observed)"
     local age = f.vendorOnly and "vendor prices only" or (f.age and ("prices " .. ns.shortAge(f.age)) or nil)

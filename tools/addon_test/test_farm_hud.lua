@@ -193,7 +193,12 @@ function T.old_sessions_without_activesec_load_and_show(ns)
   GoldIntelDB.savedAt = ns.now() - 400
   fire("PLAYER_LOGIN")
   expectEq(ns.session.activeSec, 600, "counted up to the last save")
+  expect(ns.session.activeApprox, "marked approximate")
+  expect(ns.farmText(ns.farmFigures(ns.session)).active:find("includes logged%-out time"), "converted session is labelled")
   ns.shell.go("Farm")                                   -- the tab shows it without error
+  ns.homePages.Farm.refresh(ns.shell.page("Farm"))
+  expect(not (GoldIntelDB.errors and GoldIntelDB.errors[1]), "tab refreshed without errors")
+  expect(ns.shell.page("Farm").stats[1].value:GetText() == "0:10:00", "tab shows the old session's active time")
 end
 
 function T.session_record_keeps_the_importer_fields(ns)
@@ -221,7 +226,7 @@ function T.end_prints_the_summary(ns)
   local line
   for _, m in ipairs(MOCK.printed) do if tostring(m):find("Session 60m active") then line = m end end
   expect(line, "a summary line")
-  expect(line:find("coin 36c/h %(observed%)") or line:find("coin"), line)
+  expect(line:find("coin " .. ns.money(3600) .. "/h (observed)", 1, true), line)
   expect(line:find("estimate, if all loot sells") and line:find("1 unpriced") and line:find("other gold %+"), line)
   expect(line:find("not in the rate"), line)
 end
@@ -326,6 +331,94 @@ function T.hud_toggle_and_position_per_character(ns)
   expectEq(ns.farmState(ns.session), "running")
   hud.finish:GetScript("OnClick")()
   expect(ns.session == nil and #GoldIntelDB.sessions == 1, "End saves it")
+end
+
+function T.home_tile_uses_active_time(ns)
+  setup()
+  ns.startSession()
+  advance(600)
+  ns.pauseSession("manual")
+  advance(3000)
+  ns.shell.go("Home")
+  ns.homePages.Home.refresh(ns.shell.page("Home"))
+  expectEq(ns.shell.page("Home").tile.farming.value:GetText(), "0:10:00", "paused time is not on the Home tile")
+end
+
+function T.closing_the_prompt_quiets_it_ten_minutes(ns)
+  setup()
+  for _ = 1, 3 do openLoot(); advance(5) end
+  expect(ns.farmHud.prompting)
+  _G.GoldIntelFarmHUD.close:GetScript("OnClick")()
+  expect(not ns.farmHud.prompting)
+  for _ = 1, 3 do openLoot(); advance(5) end
+  expect(not ns.farmHud.prompting, "quiet after X")
+  advance(600)
+  for _ = 1, 3 do openLoot(); advance(5) end
+  expect(ns.farmHud.prompting, "back after 10 min")
+end
+
+function T.no_bag_api_no_prompt_and_no_auto_start(ns)
+  setup()
+  ns.features.bags = false
+  GoldIntelDB.settings.farmAutoStart = true
+  for _ = 1, 4 do openLoot(); advance(5) end
+  expect(not ns.farmHud.prompting and ns.session == nil)
+end
+
+function T.end_while_paused_counts_only_active_time(ns)
+  setup()
+  ns.startSession()
+  advance(400)
+  ns.pauseSession("manual")
+  advance(900)
+  ns.stopSession()
+  expectEq(GoldIntelDB.sessions[1].activeSec, 400)
+end
+
+function T.afk_pause_across_logout(ns)
+  setup()
+  UnitIsAFK = function() return MOCK.afk end
+  ns.startSession()
+  advance(100)
+  MOCK.afk = true; fire("PLAYER_FLAGS_CHANGED", "player")
+  fire("PLAYER_LOGOUT")
+  MOCK.afk = false                                       -- cleared while logged out
+  fire("PLAYER_LOGIN")
+  expectEq(ns.farmState(ns.session), "running", "AFK cleared: resumes")
+  advance(50)
+  expectEq(ns.farmActive(ns.session), 150)
+  MOCK.afk = true; fire("PLAYER_FLAGS_CHANGED", "player")
+  fire("PLAYER_LOGOUT")
+  fire("PLAYER_LOGIN")                                   -- still AFK
+  expectEq(ns.farmState(ns.session), "afk", "still AFK: stays paused")
+  advance(500)
+  expectEq(ns.farmActive(ns.session), 150)
+  -- running session, AFK already set at login: paused at once
+  ns.resumeSession(); fire("PLAYER_LOGOUT"); fire("PLAYER_LOGIN")
+  expectEq(ns.farmState(ns.session), "afk")
+end
+
+function T.no_data_file_means_unpriced_without_error(ns)
+  setup()
+  GoldIntelData = nil
+  ns.startSession()
+  ns.session.items = { [2589] = 3 }
+  advance(3600)
+  local f = ns.farmFigures(ns.session)
+  expectEq(f.unpricedN, 0, "13c vendor price exists, so 2589 is valued at vendor")
+  expectEq(f.lootValue, 39)
+  ns.session.items = { [2772] = 3 }                      -- no vendor price either
+  f = ns.farmFigures(ns.session)
+  expectEq(f.unpricedN, 1); expect(f.lootValue == nil)
+  ns.farmText(f); ns.farmSummary(ns.session)
+end
+
+function T.double_logout_does_not_double_count(ns)
+  setup()
+  ns.startSession()
+  advance(300)
+  fire("PLAYER_LOGOUT"); fire("PLAYER_LOGOUT")
+  expectEq(ns.session.activeSec, 300)
 end
 
 return T

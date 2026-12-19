@@ -205,7 +205,7 @@ P[1] = {
         or (nc and (ns.scan.ahOpen and "here: Check next searches them" or "at the AH: Check next") or "at this house"),
       u > 0 and C.warn or C.text)
     local s = ns.session
-    p.tile.farming:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
+    p.tile.farming:Set(s and fmtTime((ns.farmActive(s))) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
       s and C.good or C.text)
 
     local rows = {}
@@ -479,6 +479,7 @@ P[3] = {
     end
     -- the same figures as the HUD (ns.farmFigures, Farming.lua); unpriced loot is listed, never valued at 0
     local f = ns.farmFigures(s)
+    local need = "needs " .. math.floor(ns.FARM_MIN_RATE_SEC / 60) .. " min active"
     local rows = {}
     for _, r in ipairs(f.rows) do
       rows[#rows + 1] = { id = r.id, left = r.n .. "x " .. ns.itemName(r.id), right = ns.money(r.value) .. (r.src == "vendor" and "  vendor" or "") }
@@ -488,10 +489,10 @@ P[3] = {
     end
     local state = f.state == "manual" and "paused" or f.state == "afk" and "AFK – paused" or nil
     p.stats[1]:Set(fmtTime(f.active), state or (ns.session and (s.zone or "") or "last session"))
-    p.stats[2]:Set(ns.money(s.lootCopper or 0), f.rateOk and (ns.money(f.coinH) .. "/h observed") or "needs 5 min active")
-    local note = not f.rateOk and "needs 5 min active"
+    p.stats[2]:Set(ns.money(s.lootCopper or 0), f.rateOk and (ns.money(f.coinH) .. "/h observed") or need)
+    local note = not f.rateOk and need
       or f.lootValue == nil and (f.unpricedN .. " unpriced")
-      or ("~" .. ns.money(f.totalH) .. "/h total" .. (f.unpricedN > 0 and (" · " .. f.unpricedN .. " unpriced") or ""))
+      or ("~" .. ns.money(f.totalH) .. "/h total (estimate)" .. (f.unpricedN > 0 and (" · " .. f.unpricedN .. " unpriced") or ""))
     p.stats[3]:Set(f.lootValue ~= nil and ns.money(f.lootValue) or "–", note, C.good)
     p.list:SetRows(rows, true)
   end,

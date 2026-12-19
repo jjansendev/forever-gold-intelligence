@@ -32,8 +32,10 @@ local function build()
     onClose = function()
       local s = st()
       s.hidden, s.pinned = true, false
+      if H.prompting then H.quietUntil = GetTime() + PROMPT_QUIET; H.loots = {} end
       H.prompting = false
     end })
+  f.close:SetTip("Close", "Hides the HUD; /gi hud shows it again.")
   -- position per character (GoldIntelCharDB), not per account
   local pos = st().pos
   if type(pos) == "table" and pos[1] then f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
@@ -150,7 +152,7 @@ end
 -- A loot window from a mob or node (not one of your own items, not while a vendor/mail/AH/trade/bank window is open)
 -- counts; three within two minutes with no session running offers to start one.
 ns.on("LOOT_OPENED", function()
-  if ns.session then return end
+  if ns.session or not ns.features.bags then return end
   if ns.farmItemLoot and ns.farmItemLoot() then return end
   if ns.farmBlocked and ns.farmBlocked() then return end
   local now = GetTime()
