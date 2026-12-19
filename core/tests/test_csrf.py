@@ -352,3 +352,19 @@ def test_paths_that_decode_to_control_characters_or_bad_utf8_are_refused(rec):
     assert app.calls == []
     assert httpguard.request_path("/api/%70rofile") == "/api/profile"
     assert httpguard.request_path("/api/%2570rofile") == "/api/%70rofile"   # decoded once: routes nowhere
+
+
+# ── static files load fast (loading pass): revalidated, gzipped, still framed ─────────────────────────────
+def test_static_script_revalidates_with_304_and_comes_gzipped(rec):
+    import gzip as _gz
+    _, port = rec
+    st, body, hdr = send(port, "GET", "/app.js")
+    assert st == 200 and len(body) > 100_000 and hdr["cache-control"] == "no-cache" and hdr["etag"].startswith('"')
+    st2, body2, hdr2 = send(port, "GET", "/app.js", {"If-None-Match": hdr["etag"]})
+    assert st2 == 304 and body2 == b"" and hdr2["x-frame-options"] == "DENY"
+    st3, body3, hdr3 = send(port, "GET", "/app.js", {"Accept-Encoding": "gzip, deflate"})
+    assert st3 == 200 and hdr3["content-encoding"] == "gzip" and hdr3["vary"] == "Accept-Encoding"
+    assert _gz.decompress(body3) == body and len(body3) < len(body) // 2
+    assert "frame-ancestors 'none'" in hdr3["content-security-policy"]
+    st4, _, _ = send(port, "GET", "/app.js", {"If-None-Match": '"stale"'})
+    assert st4 == 200

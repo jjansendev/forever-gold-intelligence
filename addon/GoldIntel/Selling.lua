@@ -746,9 +746,11 @@ local function bought(ok)
   -- bought in Blizzard's AH window isn't ours (TAB-GAMEA-010). It counts toward the cart when it was bought
   -- with Blizzard's Buy button (A.bz.pending: the item and quantity Blizzard's window showed).
   if not b or (ok and b.state ~= "buying") then
-    if ok and A.bz then A.bz.commodityBought() end
+    if ok and A.bz then A.bz.commodityBought()
+    elseif A.bz then A.bz.pending = nil end              -- a failed purchase outside Gold Intel: nothing to count
     return
   end
+  if A.bz then A.bz.pending = nil end                    -- our own confirm passed the Confirm hook too: not counted twice
   if b.timer then b.timer:Cancel() end
   S.buy = nil
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."

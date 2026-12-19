@@ -846,6 +846,51 @@ function ns.ago(sec)
   return math.floor(sec / 86400) .. " days ago"
 end
 
+-- ── demand signals (GoldIntelData.ext.demand, companion/ingame/demand.py) ─────────────────────────────────
+-- The app's "Demand jumps": items whose estimated sales a day jumped (last 3 days against the 10 before), with
+-- whether the price has moved yet. Estimates from Gold Intel's own snapshots only. Indexed once per file and house.
+D.DEMAND_VERSIONS = { [1] = true }
+local demandIdx = { sec = nil, by = {} }
+function D.demandSection()
+  local ext = type(GoldIntelData) == "table" and GoldIntelData.ext
+  local sec = type(ext) == "table" and ext.v == 1 and ext.demand
+  if type(sec) ~= "table" or sec.err or not D.DEMAND_VERSIONS[sec.v] or type(sec.houses) ~= "table" then return nil end
+  return sec
+end
+-- rows (best first, as the app sorted them) and the total before its cap, at house `kind`
+function D.demandRows(kind)
+  local sec = D.demandSection()
+  local h = sec and sec.houses[kind or D.currentKind()]
+  if type(h) ~= "table" or type(h.rows) ~= "table" then return {}, 0, sec end
+  return h.rows, tonumber(h.total) or #h.rows, sec
+end
+-- the demand jump row of an item at house `kind`, or nil
+function D.demandJump(id, kind)
+  if type(id) ~= "number" or ns.isSecret(id) then return nil end
+  local sec = D.demandSection()
+  if not sec then return nil end
+  kind = kind or D.currentKind()
+  if demandIdx.sec ~= sec then demandIdx.sec, demandIdx.by = sec, {} end
+  local by = demandIdx.by[kind]
+  if not by then
+    by = {}
+    for _, r in ipairs((D.demandRows(kind))) do
+      if type(r) == "table" and type(r.id) == "number" and type(r.r) == "number" and type(r.b) == "number" then by[r.id] = r end
+    end
+    demandIdx.by[kind] = by
+  end
+  return by[id]
+end
+local function perDay(v) return v >= 10 and tostring(math.floor(v + 0.5)) or string.format("%.1f", v) end
+-- one row in words: "~12/day lately, was ~4 (price hasn't moved yet)"
+function D.demandText(r)
+  local price = r.p == "f" and "price hasn't moved yet"
+    or (r.p == "u" and type(r.pc) == "number") and string.format("price already up %d%%", math.floor(r.pc * 100 + 0.5))
+    or (r.p == "d" and type(r.pc) == "number") and string.format("price down %d%%", math.floor(-r.pc * 100 + 0.5))
+    or nil
+  return string.format("~%s/day lately, was ~%s%s", perDay(r.r), perDay(r.b), price and (" (" .. price .. ")") or "")
+end
+
 function ns.itemName(itemID)
   local e = GoldIntelDB.items[itemID]
   if e and e.name then return e.name end

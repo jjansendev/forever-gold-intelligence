@@ -13,6 +13,7 @@
 | `/gi diag` | run diagnostics and print the results |
 | `/gi start`, `/gi stop` | start or stop a farming session |
 | `/gi save` | save data for Gold Intel now (reloads the UI) |
+| `/gi demand` | the app's demand jumps at this house: items whose estimated sales a day jumped, and whether the price has moved yet |
 | `/gi quick` | the next quick-scan search (one per press) |
 | `/gi scan` | read your bags now, and the bank if it is open, then offer to save (also "Scan inventory" on the Farm tab) |
 | `/gi selljunk` | sell up to 10 grey items at an open merchant |

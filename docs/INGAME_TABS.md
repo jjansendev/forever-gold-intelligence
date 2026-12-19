@@ -66,6 +66,12 @@ The app writes `GoldIntelData.ext.deals = {v = 1, t = <build time, unix s>, hous
 - `ctx.houses` can name an unverified Blizzard house (`ctx.data["markets"][kind].uv`); the framework's tab
   header already says so.
 
+### Shipped sections
+`auctions`, `crafting`, `deals` and `intel` feed their tabs. `demand` (`companion/ingame/demand.py`, v1) has no tab:
+the app's demand jumps per house (`/api/signals/demand-jumps`), read by `D.demandJump` / `D.demandRows` (Data.lua)
+for the tooltip's "Demand rising (est.)" line and `/gi demand`. Own sales estimates only: third-party figures
+(TSM via Umbral Market) never go into the game file.
+
 ### Data shape conventions
 
 - **Per house:** `{"houses": {kind: {"rows": [...], "total": N?}}}`. **One list for every house:**

@@ -542,7 +542,8 @@ STALE_AFTER_MS = 3 * 3_600_000
 DEPTH_NOTE = ("Depth modelled from Forever AH's lowest, 10th-percentile and median unit prices and its unit and "
               "auction counts: the first unit at the lowest price, the cheapest 15% around the 10th percentile, the "
               "rest at the median. Individual auctions are on the item's Auctions view.")
-KEEP_BATCHES = 3                                # raw snapshot rows kept per house (each day is rolled up first)
+KEEP_BATCHES = 4                                # raw snapshot rows kept per house (each day is rolled up first): 4,
+#                                                 so confidence's sample factor can reach 1.0 (market/history.confidence)
 HOURLY_DAYS = 62
 BACKFILL_EVERY_MS = 24 * 3_600_000              # an item's hourly history is refreshed at most once a day
 BACKFILL_PER_CYCLE = 600                        # requests a cycle (10 min at one a second), after the market lists

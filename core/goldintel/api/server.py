@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import collections
+import gzip
+import hashlib
 import json
 import logging
 import math
@@ -67,6 +69,25 @@ MAX_BODY = 128 * 1024 * 1024
 HANDLER_TIMEOUT_S = 30
 MAX_CONNECTIONS = 64
 WEB_DIR = Path(os.environ.get("GOLDINTEL_WEB_DIR") or Path(__file__).resolve().parents[3] / "web")
+
+# Static files of the dashboard (web/): read once per change of the file, with a validator and a gzip copy for
+# text (the remote view over Wi-Fi, and every reload). Keyed by path, refreshed when size or mtime change.
+_STATIC: dict[str, tuple[int, int, bytes, str, bytes | None]] = {}
+_GZIP_TYPES = (".js", ".css", ".html", ".json", ".svg", ".txt")
+
+
+def _static_file(target: Path) -> tuple[bytes, str, bytes | None]:
+    st = target.stat()
+    hit = _STATIC.get(str(target))
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2], hit[3], hit[4]
+    body = target.read_bytes()
+    etag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
+    gz = gzip.compress(body, 6, mtime=0) if target.suffix.lower() in _GZIP_TYPES and len(body) > 1024 else None
+    if gz is not None and len(gz) >= len(body):
+        gz = None
+    _STATIC[str(target)] = (st.st_mtime_ns, st.st_size, body, etag, gz)
+    return body, etag, gz
 
 
 def _int(q: dict, k: str, default=None):
@@ -3222,7 +3243,15 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
             if WEB_DIR.resolve() not in target.parents and target != WEB_DIR.resolve() or not target.is_file():
                 return self._send(404, b"not found", "text/plain")
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            self._send(200, target.read_bytes(), ctype)
+            body, etag, gz = _static_file(target)
+            # the browser keeps the page code and checks it on every load (no-cache = revalidate, not "don't keep"):
+            # unchanged files answer 304 with no body instead of the whole 1 MB script again
+            hdr = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
+            if etag in [t.strip() for t in (self.headers.get("If-None-Match") or "").split(",")]:
+                return self._send(304, b"", ctype, hdr)
+            if gz is not None and "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+                return self._send(200, gz, ctype, {**hdr, "Content-Encoding": "gzip"})
+            self._send(200, body, ctype, hdr)
 
         def do_GET(self):  # noqa: N802
             self._handle("GET")

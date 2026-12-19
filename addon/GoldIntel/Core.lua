@@ -338,6 +338,7 @@ SlashCmdList.GOLDINTEL = function(msg)
   local cmd, rest = msg:match("^(%S*)%s*(.-)$")
   if string.lower(cmd or "") == "recipe" then return ns.debugRecipe(rest) end
   if string.lower(cmd or "") == "price" then return ns.debugPrice(rest) end
+  if string.lower(cmd or "") == "demand" then return ns.printDemand() end
   msg = string.lower(msg)
   if msg == "diag" then
     ns.runDiagnostics(true)
@@ -350,6 +351,28 @@ SlashCmdList.GOLDINTEL = function(msg)
   else
     ns.toggleUI()
   end
+end
+
+-- /gi demand: the app's demand jumps at the house you're at (open AH, else your faction's), best first
+function ns.printDemand(limit)
+  local D = ns.data
+  if not D.ok() then return ns.print("No data from the app yet: let the app run, then Save now (/reload).") end
+  local kind = D.currentKind()
+  local house = kind:sub(1, 1):upper() .. kind:sub(2)
+  local rows, total, sec = D.demandRows(kind)
+  if not sec then return ns.print("The app hasn't written demand signals yet: update the app, then Save now.") end
+  if #rows == 0 then return ns.print("No demand jumps at the " .. house .. " house in the app's last data.") end
+  ns.print(string.format("Demand rising at the %s house (%d item%s; estimates: they include some cancellations and relists):",
+    house, total, total == 1 and "" or "s"))
+  for i = 1, math.min(limit or 8, #rows) do
+    local r = rows[i]
+    if type(r) == "table" and type(r.id) == "number" and type(r.r) == "number" and type(r.b) == "number" then
+      -- the app's name with no escape codes (|), else the game's
+      local name = type(r.n) == "string" and r.n ~= "" and (r.n:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", "")) or ns.itemName(r.id)
+      ns.print(string.format("  %s: %s", tostring(name), D.demandText(r)))
+    end
+  end
+  if total > (limit or 8) then ns.print("  ... the app's Signals page has the rest.") end
 end
 
 -- ── one-click save ─────────────────────────────────────────────────────────

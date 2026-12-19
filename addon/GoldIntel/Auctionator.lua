@@ -329,6 +329,13 @@ local function listApi()
 end
 -- the Cart page shows its button only when this is true
 function ns.atrCartAvailable() return listApi() ~= nil end
+-- Auctionator's functions to change one line of a list (AlterShoppingListItem / DeleteShoppingListItem in its API
+-- v1): with them, purchases take their units off the "Gold Intel" list as they go through (AC.noteBought)
+local function editApi()
+  local a = listApi()
+  if a and type(a.AlterShoppingListItem) == "function" and type(a.DeleteShoppingListItem) == "function" then return a end
+end
+function ns.atrCartFollows() return editApi() ~= nil end
 
 -- true / false: Auctionator's Shopping tab is shown (IsShown or IsVisible); nil: the frame can't be found or asked
 local function shoppingTabShown()
@@ -457,6 +464,59 @@ local function compare(a, sent)
   return bad, extra
 end
 
+-- What this house's cart still needs of item `id`, per price limit (copper), counted the way AC.plan merges lines
+-- (equal item and limit = one list line). Variant lines are never on the list, so they are not counted.
+local function leftByLimit(id)
+  local out = {}
+  for _, c in ipairs(ns.cartHere(D.currentKind())) do
+    if c.id == id and not ((type(c.v) == "string" and c.v ~= "") or c.sx ~= nil) and whole(c.max) then
+      out[c.max] = (out[c.max] or 0) + ns.cartLeft(c)
+    end
+  end
+  return out
+end
+
+-- A purchase of `id` was counted toward the cart (ns.cartNoteBought): lower that item's lines on the "Gold Intel"
+-- list to what the cart still needs, and take a line off when nothing is left. Only lines this addon made (exact
+-- name, a quantity and a limit), only while the open house is the one the list was made for, and never upwards.
+-- No AH request: Auctionator's list functions only edit the saved list. Returns how many lines changed, or nil.
+function AC.noteBought(id)
+  local a = editApi()
+  local made = GoldIntelDB.atrCartKind
+  if not a or not made or made ~= D.currentKind() then return nil end
+  local name = searchName(id)
+  if not name then return nil end
+  local ok, items = pcall(a.GetShoppingListItems, CART_CALLER, CART_LIST)
+  if not ok or type(items) ~= "table" then return nil end
+  local list = {}
+  for i, s in ipairs(items) do list[i] = s end              -- a copy: the list is edited while it is walked
+  local left, changed, lname = leftByLimit(id), 0, string.lower(name)
+  for _, s in ipairs(list) do
+    local okc, t = false, nil
+    if type(s) == "string" then okc, t = pcall(a.ConvertFromSearchString, CART_CALLER, s) end
+    if okc and type(t) == "table" and t.isExact == true and type(t.searchString) == "string"
+      and string.lower(t.searchString) == lname and whole(t.quantity) and type(t.maxPrice) == "number" then
+      local want = left[math.floor(t.maxPrice + 0.5)] or 0
+      if want < t.quantity then
+        local done
+        if want <= 0 then
+          done = pcall(a.DeleteShoppingListItem, CART_CALLER, CART_LIST, s)
+          if done then ns.print(string.format("Auctionator list \"%s\": %s is bought, taken off the list.", CART_LIST, name)) end
+        else
+          local n = {}
+          for k, v in pairs(t) do n[k] = v end
+          n.quantity = want
+          local okS, str = pcall(a.ConvertToSearchString, CART_CALLER, n)
+          done = okS and type(str) == "string" and str ~= "" and pcall(a.AlterShoppingListItem, CART_CALLER, CART_LIST, s, str)
+          if done then ns.print(string.format("Auctionator list \"%s\": %s now %d left to buy.", CART_LIST, name, want)) end
+        end
+        if done then changed = changed + 1 end
+      end
+    end
+  end
+  return changed
+end
+
 -- Press handler of the Cart page's button. Returns true when the list was made and read back equal.
 function ns.atrCartSend()
   local function say(m) ns.print(m); return false end
@@ -502,6 +562,7 @@ function ns.atrCartSend()
     local why = tostring(err):gsub("^.-Details: ", ""):sub(1, 120)
     return say("Auctionator refused the list (" .. why .. "). Check your \"" .. CART_LIST .. "\" list before relying on it.")
   end
+  GoldIntelDB.atrCartKind = D.currentKind()                -- the house the list is for: purchases elsewhere don't edit it
   local bad, extra = compare(a, sent)
   AC.last.sent, AC.last.bad, AC.last.extra = sent, bad, extra
   if bad == nil then
@@ -516,7 +577,11 @@ function ns.atrCartSend()
     #sent, #sent == 1 and "" or "s", CART_LIST, existed and " (replaced the earlier one)" or "", skippedMsg and (" " .. skippedMsg) or ""))
   local kind = D.currentKind()
   ns.print("The list is for the " .. kind:sub(1, 1):upper() .. kind:sub(2) .. " house. The price limit is checked on the cheapest unit only, so check the total before buying.")
-  ns.print("Units you buy in Auctionator are not taken off the Gold Intel cart: lower the cart before you send again.")
+  if editApi() then
+    ns.print("Units you buy at this house are taken off the Gold Intel cart and off this list as each purchase goes through.")
+  else
+    ns.print("Units you buy in Auctionator are not taken off the Gold Intel cart: lower the cart before you send again.")
+  end
   return true
 end
 
@@ -525,5 +590,6 @@ function ns.atrCartTip()
   return "Make an Auctionator shopping list called \"" .. CART_LIST .. "\" from this house's cart lines still to buy: exact names, quantities left and your price limits. "
     .. "Nothing is searched or bought. Not while Auctionator's Shopping tab is open. "
     .. "The limit is checked on the cheapest unit only: check the total before buying. "
-    .. "Units bought in Auctionator are not taken off the cart: lower the cart before sending again."
+    .. (editApi() and "Units you buy at this house are taken off the cart and the list as each purchase goes through."
+        or "Units bought in Auctionator are not taken off the cart: lower the cart before sending again.")
 end

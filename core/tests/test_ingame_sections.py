@@ -131,7 +131,7 @@ def test_discovery_falls_back_to_the_known_list(monkeypatch):
                         lambda n, *a: object() if n == "goldintel.companion.ingame.intel" else real(n, *a))
     found = dict(ingame.discover())             # plus the shipped tab modules (deals, ...): also on KNOWN
     assert found["intel"] is fake and set(found) <= set(ingame.KNOWN)
-    assert set(ingame.KNOWN) == {"auctions", "crafting", "deals", "intel"}
+    assert set(ingame.KNOWN) == {"auctions", "crafting", "deals", "demand", "intel"}
 
 
 def test_shipped_package_has_no_sections_yet():

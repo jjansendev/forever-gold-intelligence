@@ -424,3 +424,11 @@ def test_the_game_file_carries_the_deposit_formulas_standing(monkeypatch):
     assert data["dep"]["r"] == {"2": 0.05, "8": 0.2, "24": 0.6} and data["dep"]["nx"] == de.REPORTED_NEUTRAL_FACTOR
     assert data["dep"]["fit"] == {"faction": [], "neutral": []}          # no learned deposits: no estimate in game
     assert datafile.check_shape(dict(data)) == []
+
+
+def test_kept_snapshots_let_confidence_reach_full_sample():
+    # the sample factor needs 4 snapshots in 24 h; keeping fewer capped every Umbral / Forever AH price below 1.0
+    from goldintel.market.history import STALE_AFTER_MS, confidence
+    from goldintel.sources import forever_ah as fa
+    for keep in (um.KEEP_BATCHES, fa.KEEP_BATCHES):
+        assert confidence("umbral", keep, False, 0, STALE_AFTER_MS["umbral"]).sample_factor == 1.0
