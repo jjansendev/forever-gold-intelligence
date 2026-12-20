@@ -385,3 +385,27 @@ minimum width (600):
    "High 90% · stale · last scan 3d" or "Medium 40% · stale · median 13h", never green.
 8. **One press**: no button or row started an AH request on its own (no timers); Search / Buy / Post / Cancel each
    send one request per press as before.
+
+## Farming HUD and the Farm tab (SPEC-3)
+
+`FarmHUD.lua` adds a small movable window (Start / Pause / End) with live gold per hour; `/gi hud` pins or hides it,
+and it shows by itself while a session runs. Its position is kept per character (`GoldIntelCharDB.farmHud.pos`).
+The figures come from one function, `ns.farmFigures(session)` (`Farming.lua`), formatted by `ns.farmText`. The HUD,
+the Farm tab and the End summary (`ns.farmSummary`) use them, so they never disagree. The tab is not a Python
+section: nothing in the app feeds it.
+
+- **Active time.** A session counts only time it is running: `activeSec` (counted so far), `runT` (when the current
+  stretch began), `pausedAt`, `pauseWhy` (`manual` | `afk`). Pause, AFK and `PLAYER_LOGOUT` (logout, exit, `/reload`)
+  fold the stretch and stop the clock. A manual pause is not undone when AFK clears. AFK uses `PLAYER_FLAGS_CHANGED`
+  and `UnitIsAFK("player")`, guarded; if either is missing, Pause is manual only (unverified in Forever 1.60.1).
+  Sessions saved before this have no `activeSec` and fall back to `endT - startT`. The new fields are additive: the
+  app's importer reads `id, char, startT, endT, startMoney, endMoney, zone, items, lootCopper, otherCopper` only.
+- **Rates.** Integer copper, floored; none under 300 s of active time ("–", "needs 5 min of active time").
+  Coin/h = `lootCopper` (observed); `otherCopper` is in no rate. Loot value per item is the better of the AH price
+  after the cut (current, non-median, non-stale only) and the vendor price; an item with neither is unpriced:
+  named and counted, never valued at 0. Loot and Total/h are estimates (if all loot sells), a lower bound while any
+  item is unpriced; "vendor prices only" when no AH price was used.
+- **Prompt.** Three loot windows from mobs or nodes (not your own items, not while a vendor, mail, AH, trade or bank
+  window is open) within 120 s, with no session running, make the HUD offer "Start a farming session?". "Not now"
+  keeps it quiet for 10 minutes. Option `farmAutoStart` (default off) starts the session by itself instead.
+- **Rules.** The HUD never calls the AH; its only timer is a 1 s display refresh of already-held numbers.

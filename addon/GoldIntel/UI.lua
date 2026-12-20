@@ -205,7 +205,7 @@ P[1] = {
         or (nc and (ns.scan.ahOpen and "here: Check next searches them" or "at the AH: Check next") or "at this house"),
       u > 0 and C.warn or C.text)
     local s = ns.session
-    p.tile.farming:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
+    p.tile.farming:Set(s and fmtTime((ns.farmActive(s))) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
       s and C.good or C.text)
 
     local rows = {}
@@ -462,7 +462,7 @@ P[3] = {
   build = function(p)
     -- Start/Stop session is on the window's action bar
     p.stats = {}
-    for i, l in ipairs({ "Time", "Looted gold", "Items worth" }) do
+    for i, l in ipairs({ "Active time", "Looted gold", "Items worth" }) do
       p.stats[i] = ui.stat(p, l, 172, 54)
     end
     tiles(p, p.stats, 3, 0)
@@ -477,23 +477,23 @@ P[3] = {
       p.list:SetRows({})
       return
     end
-    local elapsed = (s.endT or ns.now()) - s.startT
-    local total, rows = 0, {}
-    for id, n in pairs(s.items or {}) do
-      local e = D.item(id, D.playerKind())
-      local cat = GoldIntelDB.items[id]
-      -- the better of the AH (after the cut) and the vendor; junk with no AH price counts at vendor price
-      local cut = D.cutRate(D.playerKind())
-      local ah = e and (e.mv or e.med) and math.floor((e.mv or e.med) * (1 - cut)) or 0
-      local unit = math.max(ah, cat and cat.sell or 0)
-      total = total + unit * n
-      rows[#rows + 1] = { id = id, left = n .. "x " .. ns.itemName(id), right = ns.money(unit * n), _v = unit * n }
+    -- the same figures as the HUD (ns.farmFigures, Farming.lua); unpriced loot is listed, never valued at 0
+    local f = ns.farmFigures(s)
+    local need = "needs " .. math.floor(ns.FARM_MIN_RATE_SEC / 60) .. " min active"
+    local rows = {}
+    for _, r in ipairs(f.rows) do
+      rows[#rows + 1] = { id = r.id, left = r.n .. "x " .. ns.itemName(r.id), right = ns.money(r.value) .. (r.src == "vendor" and "  vendor" or "") }
     end
-    table.sort(rows, function(a, b) return a._v > b._v end)
-    p.stats[1]:Set(fmtTime(elapsed), ns.session and (s.zone or "") or "last session")
-    p.stats[2]:Set(ns.money(s.lootCopper or 0), "")
-    local perHour = elapsed > 60 and (total + (s.lootCopper or 0)) * 3600 / elapsed or nil
-    p.stats[3]:Set(ns.money(total), perHour and ("~" .. ns.money(perHour) .. " per hour") or "", C.good)
+    for _, u in ipairs(f.unpriced) do
+      rows[#rows + 1] = { id = u.id, left = u.n .. "x " .. ns.itemName(u.id), right = ui.hex(C.warn) .. "unpriced (" .. u.reason .. ")|r" }
+    end
+    local state = f.state == "manual" and "paused" or f.state == "afk" and "AFK – paused" or nil
+    p.stats[1]:Set(fmtTime(f.active), state or (ns.session and (s.zone or "") or "last session"))
+    p.stats[2]:Set(ns.money(s.lootCopper or 0), f.rateOk and (ns.money(f.coinH) .. "/h observed") or need)
+    local note = not f.rateOk and need
+      or f.lootValue == nil and (f.unpricedN .. " unpriced")
+      or ("~" .. ns.money(f.totalH) .. "/h total (estimate)" .. (f.unpricedN > 0 and (" · " .. f.unpricedN .. " unpriced") or ""))
+    p.stats[3]:Set(f.lootValue ~= nil and ns.money(f.lootValue) or "–", note, C.good)
     p.list:SetRows(rows, true)
   end,
   tick = true,

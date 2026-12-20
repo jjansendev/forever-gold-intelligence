@@ -273,6 +273,7 @@ ns.on("ADDON_LOADED", function(_, name)
   -- never read by any version (GB-164): dropped from older saves
   db.settings.sessionAutoStop, db.settings.autoRescan = nil, nil
   if db.settings.promptSave == nil then db.settings.promptSave = true end
+  if db.settings.farmAutoStart == nil then db.settings.farmAutoStart = false end   -- SPEC-3: never auto-start a session unless asked
   -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
   -- and switched off once for saves from before the one-press rule
   if db.settings.pressRule ~= 1 then db.settings.autoScan, db.settings.pressRule = false, 1 end
